@@ -31,6 +31,9 @@ def make_app(ws, **kw):
 
 
 async def go_to(app, pilot, kind, contains=""):
+    """Walk down from the top of the tree to the first matching node."""
+    app.stree.cursor_line = 0
+    await pilot.pause(0.05)
     for _ in range(50):
         node = app.stree.cursor_node
         if node and node.data and node.data.kind == kind and contains in str(node.label):
