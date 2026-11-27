@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import os
 import sys
 import time
@@ -41,6 +42,33 @@ def selftest(model: Model) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Entry point. In the .exe, a crash is written to error.log and the window waits for Enter,
+    so the message isn't lost when the terminal tab closes."""
+    if not getattr(sys, "frozen", False):
+        run(argv)
+        return
+    try:
+        run(argv)
+    except (SystemExit, KeyboardInterrupt):
+        raise
+    except BaseException:
+        import traceback
+
+        log = data_dir() / "error.log"
+        text = traceback.format_exc()
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(f"claude-launcher {__version__}\n{text}", encoding="utf-8")
+        except OSError:
+            log = None
+        print(text, file=sys.stderr)
+        print(f"claude-launcher stopped with an error{f' (saved to {log})' if log else ''}.", file=sys.stderr)
+        with contextlib.suppress(EOFError, OSError):
+            input("Press Enter to close.")
+        sys.exit(1)
+
+
+def run(argv: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")

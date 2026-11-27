@@ -69,3 +69,14 @@ def test_open_tab_runs_windows_terminal(monkeypatch):
     assert args[8] == r"C:\work"
     script = base64.b64decode(args[-1]).decode("utf-16-le")
     assert script.endswith("claude '--resume' 'id'")
+
+
+def test_shortcut_starts_the_launcher_without_the_profile():
+    from claude_launcher import install
+
+    args = install.new_window_args(r"C:\work")
+    assert args[:3] == ["-w", "new", "new-tab"]
+    assert "-p" not in args  # a new profile is unknown until Windows Terminal restarts
+    assert args[args.index("-d") + 1] == r"C:\work"
+    assert args[-2:] == ["-m", "claude_launcher"]
+    assert install.shortcut_arguments(r"C:\my work").count(r'"C:\my work"') == 1

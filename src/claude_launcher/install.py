@@ -30,6 +30,20 @@ def fragment_path() -> str:
     )
 
 
+def ps_quote(s: str) -> str:
+    return "'" + s.replace("'", "''") + "'"
+
+
+def new_window_args(start_dir: str) -> list[str]:
+    """wt.exe arguments that open a new Windows Terminal window running the launcher."""
+    return ["-w", "new", "new-tab", "--title", PROFILE_NAME, "--suppressApplicationTitle", "-d", start_dir,
+            *launcher_command()]  # fmt: skip
+
+
+def shortcut_arguments(start_dir: str) -> str:
+    return subprocess.list2cmdline(new_window_args(start_dir))
+
+
 def install(start_dir: str) -> None:
     """Add a Windows Terminal profile (as a settings fragment) and a desktop shortcut that opens it."""
     profile = {
@@ -45,18 +59,22 @@ def install(start_dir: str) -> None:
     with open(frag, "w", encoding="utf-8") as fh:
         json.dump({"profiles": [profile]}, fh, indent=2)
     print(f"Windows Terminal profile written: {frag}")
-    print(f"  (restart Windows Terminal to see '{PROFILE_NAME}' in the new-tab menu)")
+    print(f"  (close every Windows Terminal window once to see '{PROFILE_NAME}' in the new-tab menu)")
 
     wt = shutil.which("wt")
     if not wt:
         print("wt.exe not found: no desktop shortcut created.")
         return
+    # The shortcut starts the launcher directly instead of through the profile: Windows Terminal
+    # only reads new profiles when it starts, so '-p' would open the default shell until then.
+    args = shortcut_arguments(start_dir)
     ps = (
         "$d = [Environment]::GetFolderPath('Desktop'); "
         "$p = Join-Path $d 'Claude launcher.lnk'; "
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p); "
-        f"$s.TargetPath = '{wt}'; $s.Arguments = '-p \"{PROFILE_NAME}\"'; "
-        f"$s.WorkingDirectory = '{start_dir}'; $s.Description = 'Claude Code session launcher'; "
+        f"$s.TargetPath = {ps_quote(wt)}; $s.Arguments = {ps_quote(args)}; "
+        f"$s.WorkingDirectory = {ps_quote(start_dir)}; $s.Description = 'Claude Code session launcher'; "
+        f"$s.IconLocation = {ps_quote(launcher_command()[0])}; "
         "$s.Save(); $p"
     )
     out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], capture_output=True, text=True)
@@ -85,9 +103,6 @@ def relaunch_in_windows_terminal() -> bool:
     wt = shutil.which("wt")
     if not wt or os.environ.get("WT_SESSION"):
         return False
-    subprocess.Popen(
-        [wt, "-w", "new", "new-tab", "--title", PROFILE_NAME, "--suppressApplicationTitle",
-         "-d", os.getcwd(), *launcher_command()],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )  # fmt: skip
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    subprocess.Popen([wt, *new_window_args(os.getcwd())], **quiet)
     return True
