@@ -56,7 +56,7 @@ Double-clicking the exe also works: it reopens itself in Windows Terminal.
 **With uv:**
 
 ```powershell
-uv tool install git+https://gitlab.com/REPLACE/claude-launcher.git
+uv tool install git+https://github.com/OWNER/claude-launcher.git
 claude-launcher --install
 ```
 
@@ -131,7 +131,8 @@ Code layout (`src/claude_launcher`):
 | `cli.py` | command line entry point |
 
 Releases: bump `__version__` in `src/claude_launcher/__init__.py`, update `CHANGELOG.md`, then
-tag `vX.Y.Z`. GitLab CI builds the exe on a Windows runner and publishes the release.
+tag `vX.Y.Z` and push the tag. GitHub Actions tests, builds the exe and the Python packages, and
+publishes the release with notes from the changelog.
 
 ## Licence
 
