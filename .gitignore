@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.uv-cache/
+
+# Build output
+build/
+dist/
+*.spec
+
+# Editors
+.vscode/
+.idea/
+
+# Local data (never commit: contains session titles and prompts)
+.cache/
+config.toml
+state.json

@@ -1,0 +1,618 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The Textual interface."""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+from dataclasses import dataclass
+
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Footer, Header, Input, Label, Static, Tree
+from textual.widgets.tree import TreeNode
+
+from claude_launcher import terminal
+from claude_launcher.model import Folder, Model, age, clip
+from claude_launcher.sessions import Session, move_session, norm
+
+
+@dataclass
+class NodeData:
+    kind: str  # group | folder | new | session
+    key: str
+    folder: Folder | None = None
+    session: Session | None = None
+
+
+class SessionTree(Tree[NodeData]):
+    BINDINGS = [
+        Binding("enter", "app.activate", "Open", show=True),
+        Binding("right", "expand_or_down", "Expand", show=False),
+        Binding("left", "collapse_or_parent", "Collapse", show=False),
+    ]
+
+    def action_expand_or_down(self) -> None:
+        node = self.cursor_node
+        if node and node.children and not node.is_expanded:
+            node.expand()
+        else:
+            self.action_cursor_down()
+
+    def action_collapse_or_parent(self) -> None:
+        node = self.cursor_node
+        if node and node.children and node.is_expanded:
+            node.collapse()
+        else:
+            self.action_cursor_parent()
+
+
+class InputScreen(ModalScreen[str | None]):
+    """Asks for one line of text; Esc cancels."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, message: Text | str, placeholder: str = "", value: str = "", hint: str = "") -> None:
+        super().__init__()
+        self.message, self.placeholder, self.value, self.hint = message, placeholder, value, hint
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label(self.message)
+            yield Input(value=self.value, placeholder=self.placeholder)
+            yield Label(self.hint or "Enter: ok   Esc: cancel", classes="hint")
+
+    @on(Input.Submitted)
+    def submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip())
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    BINDINGS = [
+        Binding("y", "answer(True)", "Yes"),
+        Binding("enter", "answer(True)", "Yes"),
+        Binding("n", "answer(False)", "No"),
+        Binding("escape", "answer(False)", "No"),
+    ]
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label(self.message)
+            yield Label("Enter/y: yes   Esc/n: no", classes="hint")
+
+    def action_answer(self, value: bool) -> None:
+        self.dismiss(value)
+
+
+class Launcher(App):
+    TITLE = "Claude launcher"
+    CSS = """
+    #search { margin: 0 1; }
+    #main { height: 1fr; }
+    SessionTree { width: 3fr; border: round $primary; }
+    #details-box { width: 2fr; border: round $secondary; padding: 0 1; }
+    ModalScreen { align: center middle; }
+    .dialog { width: 80; height: auto; border: thick $primary; background: $surface; padding: 1 2; }
+    .dialog Input { margin: 1 0; }
+    .hint { color: $text-muted; }
+    """
+    BINDINGS = [
+        Binding("n", "new_session", "New session"),
+        Binding("f", "favourite", "Favourite"),
+        Binding("h", "hide", "Hide"),
+        Binding("m", "move", "Move"),
+        Binding("full_stop", "toggle_hidden", "Show hidden"),
+        Binding("slash", "search", "Search"),
+        Binding("o", "open_favourites", "Open favourites"),
+        Binding("r", "rescan", "Rescan"),
+        Binding("q", "quit", "Quit"),
+    ]
+
+    def __init__(self, model: Model, dry_run: bool = False, startup_msg: str | None = None) -> None:
+        super().__init__()
+        self.model = model
+        self.dry_run = dry_run
+        self.startup_msg = startup_msg
+        self.running: dict[str, int] = {}
+        self.query_text = ""
+        self.show_hidden = False
+        self.nodes: dict[str, TreeNode[NodeData]] = {}
+        self._last_click: tuple[object, float] | None = None
+        self._populating = False
+
+    # Layout ------------------------------------------------------------------
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Input(placeholder="/  search names, prompts, branches, folders", id="search")
+        with Horizontal(id="main"):
+            tree = SessionTree("sessions", id="tree")
+            tree.show_root = False
+            tree.guide_depth = 3
+            yield tree
+            with VerticalScroll(id="details-box"):
+                yield Static(id="details")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.stree = self.query_one(SessionTree)
+        self.populate()
+        self.stree.focus()
+        self.refresh_running()
+        self.set_interval(4, self.refresh_running)
+        self.set_interval(20, self.refresh_index)
+        if self.startup_msg:
+            self.notify(self.startup_msg, markup=False, timeout=10)
+        if not terminal.in_windows_terminal():
+            self.notify(
+                "Not running inside Windows Terminal: tabs open in a window named 'claude'.",
+                severity="warning",
+                markup=False,
+            )
+
+    def update_subtitle(self) -> None:
+        n = sum(1 for s in self.model.index.sessions.values() if s.has_prompt)
+        known = set(self.model.index.sessions) | set(self.model.pending)
+        bits = [f"{n} sessions", f"{len(set(self.running) & known)} open"]
+        if self.show_hidden:
+            bits.append("showing hidden")
+        if self.dry_run:
+            bits.append("DRY RUN")
+        self.sub_title = " · ".join(bits)
+
+    # Tree --------------------------------------------------------------------
+    def session_label(self, s: Session, show_folder: bool = False) -> Text:
+        t = Text()
+        pending = bool(s.extra.get("pending"))
+        if pending:
+            t.append("◌ ", "yellow")
+        elif s.id in self.running:
+            t.append("● ", "green")
+        else:
+            t.append("  ")
+        if s.id in self.model.state.fav_sessions:
+            t.append("★ ", "yellow")
+        hidden = not pending and (s.id in self.model.state.hidden_sessions or not s.has_prompt)
+        t.append(clip(s.title, 55), "dim italic" if hidden else "")
+        if show_folder:
+            t.append(f"  {os.path.basename(s.folder)}", "magenta")
+        t.append(f"  {age(s.mtime)}", "dim")
+        if s.remote:
+            t.append("  rc", "cyan")
+        if s.worktree:
+            t.append("  wt", "magenta")
+        if hidden:
+            t.append("  hidden" if s.has_prompt else "  empty", "dim")
+        return t
+
+    def folder_label(self, f: Folder) -> Text:
+        t = Text()
+        if norm(f.path) in self.model.state.fav_folders:
+            t.append("★ ", "yellow")
+        style = "bold" if f.is_repo else ""
+        if f.hidden or not f.exists:
+            style += " dim italic"
+        t.append(f.name, style.strip())
+        total = f.total()
+        if total:
+            t.append(f"  {total}", "dim")
+        if f.hidden:
+            t.append("  hidden", "dim")
+        if any(s.id in self.running for s in f.sessions):
+            t.append("  ●", "green")
+        return t
+
+    def populate(self) -> None:
+        tree = self.stree
+        keep = tree.cursor_node.data.key if tree.cursor_node and tree.cursor_node.data else None
+        keep_line = tree.cursor_line
+        view = self.model.build(self.query_text, self.show_hidden)
+        filtering = bool(self.query_text.strip())
+        expanded = self.model.state.expanded
+        self.nodes = {}
+        self._populating = True
+        tree.clear()
+
+        def exp(key: str) -> bool:
+            return filtering or key in expanded
+
+        def add_session(parent: TreeNode, s: Session, prefix: str, show_folder: bool = False) -> None:
+            key = f"{prefix}s:{s.id}"
+            data = NodeData("session", key, session=s)
+            self.nodes[key] = parent.add_leaf(self.session_label(s, show_folder), data)
+
+        def add_folder(parent: TreeNode, f: Folder, prefix: str) -> None:
+            key = prefix + norm(f.path)
+            node = parent.add(self.folder_label(f), NodeData("folder", key, folder=f), expand=exp(key))
+            self.nodes[key] = node
+            if f.exists and (f.is_repo or f.sessions):
+                nkey = key + "|new"
+                self.nodes[nkey] = node.add_leaf(Text("+ New session", "green"), NodeData("new", nkey, folder=f))
+            for s in f.sessions:
+                add_session(node, s, prefix)
+            for c in f.sorted_children():
+                add_folder(node, c, prefix)
+
+        def add_group(label: str, key: str) -> TreeNode:
+            node = tree.root.add(Text(label, "bold"), NodeData("group", key), expand=exp(key))
+            self.nodes[key] = node
+            return node
+
+        if view.fav_folders or view.fav_sessions:
+            g = add_group("★ Favourites", "g:fav")
+            for s in view.fav_sessions:
+                add_session(g, s, "f:", show_folder=True)
+            for f in view.fav_folders:
+                add_folder(g, f, "f:")
+        for r in view.roots:
+            add_folder(tree.root, r, "r:")
+        for label, key, prefix, group in (
+            ("Other locations", "g:other", "o:", view.other),
+            ("Folders that no longer exist", "g:missing", "m:", view.missing),
+        ):
+            if group:
+                g = add_group(label, key)
+                for f in group:
+                    add_folder(g, f, prefix)
+        self._populating = False
+
+        target = self.nodes.get(keep) if keep else None
+        if target is None and keep and keep[1:2] == ":":
+            # The item left its group (e.g. un-favourited or moved): follow it
+            for p in ("r:", "o:", "m:", "f:"):
+                target = self.nodes.get(p + keep[2:])
+                if target is not None:
+                    break
+        if target is not None:
+            parent = target.parent
+            while parent is not None and not parent.is_root:
+                if not parent.is_expanded:
+                    parent.expand()
+                parent = parent.parent
+
+        def restore() -> None:
+            if target is not None:
+                tree.move_cursor(target)
+            else:
+                tree.cursor_line = min(max(keep_line, 0), max(tree.last_line, 0))
+            self.show_details(tree.cursor_node)
+
+        self.call_after_refresh(restore)
+        self.update_subtitle()
+
+    @on(Tree.NodeExpanded)
+    def node_expanded(self, event: Tree.NodeExpanded) -> None:
+        if not self._populating and not self.query_text.strip() and event.node.data:
+            self.model.state.expanded.add(event.node.data.key)
+            self.model.state.save()
+
+    @on(Tree.NodeCollapsed)
+    def node_collapsed(self, event: Tree.NodeCollapsed) -> None:
+        if not self._populating and not self.query_text.strip() and event.node.data:
+            self.model.state.expanded.discard(event.node.data.key)
+            self.model.state.save()
+
+    @on(Tree.NodeHighlighted)
+    def node_highlighted(self, event: Tree.NodeHighlighted) -> None:
+        self.show_details(event.node)
+
+    @on(Tree.NodeSelected)
+    def node_clicked(self, event: Tree.NodeSelected) -> None:
+        # Only clicks get here (Enter is bound to activate): a double click opens
+        now = time.monotonic()
+        last, self._last_click = self._last_click, (event.node, now)
+        data = event.node.data
+        if last and last[0] is event.node and now - last[1] < 0.5 and data and data.kind in ("session", "new"):
+            self._last_click = None
+            self.activate(event.node)
+
+    # Details -----------------------------------------------------------------
+    def show_details(self, node: TreeNode[NodeData] | None) -> None:
+        box = self.query_one("#details", Static)
+        data = node.data if node else None
+        if not data:
+            box.update("")
+            return
+        t = Text()
+
+        def row(k: str, v: str, style: str = "") -> None:
+            t.append(f"{k:<14}", "dim")
+            t.append(f"{v}\n", style)
+
+        if data.kind == "session" and data.session:
+            s = data.session
+            t.append(s.title + "\n\n", "bold")
+            if s.extra.get("pending"):
+                row("Status", "starting (no transcript yet)", "yellow")
+            elif s.id in self.running:
+                row("Status", f"open in a tab (pid {self.running[s.id]})", "green")
+            else:
+                row("Status", "not running")
+            row("Last activity", s.when.strftime("%Y-%m-%d %H:%M"))
+            row("Folder", s.folder, "" if os.path.isdir(s.folder) else "red")
+            if s.worktree:
+                row("Worktree", s.worktree, "" if os.path.isdir(s.worktree) else "red")
+            if s.branch:
+                row("Branch", s.branch)
+            row("Remote ctrl", "used" if s.remote else "no")
+            if s.size:
+                row("Size", f"{s.size / 1e6:.1f} MB")
+            row("Session ID", s.id)
+            if s.custom_title and s.ai_title and s.ai_title != s.custom_title:
+                row("Auto title", s.ai_title)
+            if s.id in self.model.state.fav_sessions:
+                row("Favourite", "yes", "yellow")
+            if s.first_prompt:
+                t.append("\nFirst prompt\n", "bold")
+                t.append(s.first_prompt + "\n")
+            if s.last_prompt and s.last_prompt != s.first_prompt:
+                t.append("\nLast prompt\n", "bold")
+                t.append(s.last_prompt + "\n")
+            if not s.extra.get("pending"):
+                if os.path.isdir(s.folder):
+                    workdir, args = self.model.resume_args(s)
+                    t.append("\nEnter runs\n", "bold")
+                    t.append(f"cd {workdir}\n{terminal.claude_command(args)}\n", "dim")
+                else:
+                    t.append("\nThe folder is gone: press m to move the session to its new place.\n", "yellow")
+        elif data.kind in ("folder", "new") and data.folder:
+            f = data.folder
+            t.append(f.name + "\n\n", "bold")
+            row("Path", f.path, "" if f.exists else "red")
+            row("Git repo", "yes" if f.is_repo else "no")
+            row("Sessions", f"{len(f.sessions)} here, {f.total()} including subfolders")
+            if f.sessions:
+                row("Last activity", age(f.sessions[0].mtime))
+            extra = self.model.cfg.folder_args(f.path)
+            if extra:
+                row("Extra args", " ".join(extra))
+            if norm(f.path) in self.model.state.fav_folders:
+                row("Favourite", "yes", "yellow")
+            if f.exists:
+                t.append("\nn starts a new session here", "dim")
+        else:
+            t.append(str(node.label) + "\n", "bold")
+        box.update(t)
+
+    # Actions -----------------------------------------------------------------
+    def current(self) -> NodeData | None:
+        node = self.stree.cursor_node
+        return node.data if node else None
+
+    def action_activate(self) -> None:
+        if self.stree.cursor_node:
+            self.activate(self.stree.cursor_node)
+
+    def activate(self, node: TreeNode[NodeData]) -> None:
+        data = node.data
+        if not data:
+            return
+        if data.kind == "session" and data.session:
+            self.open_session(data.session)
+        elif data.kind == "new" and data.folder:
+            self.new_session(data.folder)
+        else:
+            node.toggle()
+
+    def launch(self, workdir: str, title: str, args: list[str]) -> None:
+        if self.dry_run:
+            self.notify(f"[dry run] cd {workdir}\n{terminal.claude_command(args)}", markup=False, timeout=15)
+            return
+        terminal.open_tab(workdir, title, args, self.model.cfg.window)
+        self.notify(f"Opened {title}", markup=False)
+        self.set_timer(3, self.refresh_running)
+
+    def is_open(self, s: Session) -> bool:
+        return bool(s.extra.get("pending")) or s.id in self.running
+
+    def open_session(self, s: Session) -> bool:
+        if self.is_open(s):
+            self.notify(f"'{s.title}' is already open in a tab.", severity="warning", markup=False)
+            return False
+        workdir, args = self.model.resume_args(s)
+        if not os.path.isdir(workdir):
+            self.notify(
+                f"The folder no longer exists:\n{workdir}\nPress m to move the session.",
+                severity="error",
+                markup=False,
+            )
+            return False
+        self.launch(workdir, clip(s.title, 30), args)
+        return True
+
+    def new_session(self, folder: Folder) -> None:
+        if not folder.exists:
+            self.notify("That folder no longer exists.", severity="error")
+            return
+
+        def start(name: str | None) -> None:
+            if name is None:
+                return
+            sid = str(uuid.uuid4())
+            self.launch(folder.path, clip(name or folder.name, 30), self.model.new_args(folder.path, name, sid))
+            if not self.dry_run:
+                self.model.pending[sid] = Session(
+                    id=sid,
+                    file="",
+                    size=0,
+                    mtime=time.time(),
+                    cwd=folder.path,
+                    custom_title=name or None,
+                    folder=folder.path,
+                    extra={"pending": True},
+                )
+                self.populate()
+
+        message = Text.assemble(("New session in\n", "bold"), folder.path)
+        self.push_screen(InputScreen(message, "Session name (optional)", hint="Enter: start   Esc: cancel"), start)
+
+    def action_new_session(self) -> None:
+        data = self.current()
+        if not data:
+            return
+        if data.kind == "session" and data.session:
+            path = data.session.folder
+            self.new_session(Folder(path, os.path.basename(path), exists=os.path.isdir(path)))
+        elif data.folder:
+            self.new_session(data.folder)
+
+    def _toggle(self, sessions: set[str], folders: set[str]) -> tuple[bool, str] | None:
+        data = self.current()
+        if not data or data.kind == "group":
+            return None
+        if data.kind == "session" and data.session:
+            on_ = self.model.state.toggle(sessions, data.session.id)
+            what = data.session.title
+        elif data.folder:
+            on_ = self.model.state.toggle(folders, norm(data.folder.path))
+            what = data.folder.name
+        else:
+            return None
+        self.model.state.save()
+        return on_, what
+
+    def action_favourite(self) -> None:
+        st = self.model.state
+        res = self._toggle(st.fav_sessions, st.fav_folders)
+        if res:
+            on_, what = res
+            self.notify(f"{'Added' if on_ else 'Removed'} {what} {'to' if on_ else 'from'} favourites.", markup=False)
+            self.populate()
+
+    def action_hide(self) -> None:
+        st = self.model.state
+        res = self._toggle(st.hidden_sessions, st.hidden_folders)
+        if res:
+            on_, what = res
+            hint = "" if self.show_hidden else "  Press . to show hidden items."
+            self.notify(f"Hid {what}.{hint}" if on_ else f"{what} is visible again.", markup=False)
+            self.populate()
+
+    def action_move(self) -> None:
+        data = self.current()
+        if not data or data.kind != "session" or not data.session:
+            self.notify("Select a session to move.")
+            return
+        s = data.session
+        if self.is_open(s):
+            self.notify(f"Close '{s.title}' first: it is open in a tab.", severity="warning", markup=False)
+            return
+
+        def move(dest: str | None) -> None:
+            if not dest:
+                return
+            target = self.model.cfg.resolve(dest)
+            if not os.path.isdir(target):
+                self.notify(f"Not a folder: {target}", severity="error", markup=False)
+                return
+            try:
+                _, renamed = move_session(s, target, self.model.index.projects_dir)
+            except (OSError, ValueError) as e:
+                self.notify(f"Couldn't move: {e}", severity="error", markup=False)
+                return
+            self.model.index.refresh()
+            self.populate()
+            kept = "the original is kept as a .moved backup" if renamed else "the original was left in place"
+            self.notify(f"Moved '{s.title}' to {target} ({kept}).", markup=False, timeout=10)
+
+        message = Text.assemble(
+            ("Move session so it resumes from another folder\n", "bold"),
+            (f"{s.title}\n", ""),
+            ("now: ", "dim"),
+            s.folder,
+        )
+        hint = "Enter: move   Esc: cancel   (relative paths start at the first root)"
+        self.push_screen(InputScreen(message, "Folder", self.model.suggest_folder(s), hint), move)
+
+    def action_toggle_hidden(self) -> None:
+        self.show_hidden = not self.show_hidden
+        self.populate()
+
+    def action_search(self) -> None:
+        self.query_one("#search", Input).focus()
+
+    @on(Input.Changed, "#search")
+    def search_changed(self, event: Input.Changed) -> None:
+        self.query_text = event.value
+        self.populate()
+
+    @on(Input.Submitted, "#search")
+    def search_submitted(self) -> None:
+        self.stree.focus()
+        for node in self.nodes.values():
+            if node.data and node.data.kind == "session":
+                self.call_after_refresh(self.stree.move_cursor, node)
+                break
+
+    def on_key(self, event) -> None:
+        search = self.query_one("#search", Input)
+        if event.key == "escape" and self.focused is search:
+            search.value = ""
+            self.stree.focus()
+            event.stop()
+
+    def action_open_favourites(self) -> None:
+        targets = self.model.favourite_targets(self.running)
+        if not targets:
+            self.notify("No favourites to open (or they are all open already).")
+            return
+
+        def go(yes: bool | None) -> None:
+            if yes:
+                self.open_many(targets)
+
+        self.push_screen(
+            ConfirmScreen(
+                f"Open {len(targets)} favourite session(s) in new tabs?\n(favourite folders open their latest session)"
+            ),
+            go,
+        )
+
+    @work(thread=True, exclusive=True, group="open")
+    def open_many(self, targets: list[Session]) -> None:
+        for s in targets:
+            self.call_from_thread(self.open_session, s)
+            if not self.dry_run:
+                time.sleep(0.8)  # don't race Windows Terminal
+
+    def action_rescan(self) -> None:
+        self.notify("Rescanning…")
+        self.rescan_worker()
+
+    @work(thread=True, exclusive=True, group="scan")
+    def rescan_worker(self) -> None:
+        self.model.rediscover()
+        self.model.index.refresh()
+        self.call_from_thread(self.populate)
+        self.call_from_thread(self.notify, "Rescanned folders and sessions.")
+
+    @work(thread=True, exclusive=True, group="index")
+    def refresh_index(self) -> None:
+        if self.model.index.refresh():
+            self.call_from_thread(self.populate)
+
+    @work(thread=True, exclusive=True, group="running")
+    def refresh_running(self) -> None:
+        found = terminal.running_sessions()
+        if found != self.running:
+
+            def apply() -> None:
+                self.running = found
+                # Sessions closed before their first prompt never get a transcript
+                for sid, s in list(self.model.pending.items()):
+                    if sid not in found and time.time() - s.mtime > 30:
+                        del self.model.pending[sid]
+                self.populate()
+
+            self.call_from_thread(apply)

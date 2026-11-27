@@ -1,0 +1,140 @@
+# Claude launcher
+
+A terminal launcher for [Claude Code](https://claude.com/claude-code) sessions on Windows.
+It shows every session on your computer grouped by folder, and opens the one you pick
+(or a new one) in a Windows Terminal tab next to the launcher.
+
+```
+★ Favourites
+Repositories
+  experiments
+    data_analysis                            2
+      + New session
+      ● Fit the calibration runs   Tue 17:29  rc
+        Plot residuals             29 Oct
+  simulation
+    field_solver                             4
+Folders that no longer exist
+```
+
+## Features
+
+- **Sessions by folder.** Git repos under your root folders are found automatically, including
+  ones without sessions yet. Sessions outside the roots and sessions whose folder was moved
+  or deleted get their own groups.
+- **Details** for the selected session: status, last activity, branch, worktree, first and last
+  prompt, and the exact `claude` command that Enter runs.
+- **Open or start sessions** in a new tab of the same Windows Terminal window. New sessions can
+  be named. Every launch can add `--remote-control`, so the session is also reachable from
+  claude.ai/code and the Claude app.
+- **No double opening.** Sessions already running in a tab are marked `●` and are not resumed twice.
+- **Favourites, hiding and search** across titles, prompts, branches and folders.
+- **Move a session** to another folder, for repos that were moved or renamed. Claude Code
+  finds sessions by the folder they started in, so these could not be resumed otherwise.
+- **Fast:** transcripts can be hundreds of MB, so only their start and end are read, and the
+  result is cached.
+
+The launcher only reads your sessions. The one exception is **move**, which copies a transcript
+to the new folder and keeps the original as `<id>.jsonl.moved`. Hiding a session only affects
+this list.
+
+## Install
+
+Requirements: Windows 10/11, [Windows Terminal](https://aka.ms/terminal) and Claude Code
+(`claude` on the `PATH`).
+
+**Executable:** download `claude-launcher.exe` from the
+[releases](../../releases), put it somewhere permanent, then run once:
+
+```powershell
+.\claude-launcher.exe --install
+```
+
+This adds a **Claude launcher** profile to Windows Terminal and a desktop shortcut.
+Double-clicking the exe also works: it reopens itself in Windows Terminal.
+
+**With uv:**
+
+```powershell
+uv tool install git+https://gitlab.com/REPLACE/claude-launcher.git
+claude-launcher --install
+```
+
+## Use
+
+| Key | Action |
+| --- | --- |
+| ↑ ↓ ← → | move, expand and collapse |
+| Enter, double click | resume the session, or start one on **+ New session** |
+| n | new session in the selected folder (asks for an optional name) |
+| f | add or remove a favourite (folder or session) |
+| h | hide or unhide; `.` shows hidden and empty sessions |
+| m | move the session so it resumes from another folder |
+| / | search (Esc clears) |
+| o | open every favourite (a favourite folder opens its latest session) |
+| r | rescan folders and sessions |
+| q | quit |
+
+Marks: `●` open in a tab · `◌` just started · `★` favourite · `rc` Remote Control used ·
+`wt` ran in a worktree.
+
+Command line:
+
+```text
+claude-launcher                     the interface
+claude-launcher --list              print the tree
+claude-launcher --favourites        open every favourite, no interface (--dry-run to preview)
+claude-launcher --move SESSION DIR  move a session (ID, ID prefix or name) to a folder
+claude-launcher --install           Windows Terminal profile + desktop shortcut (--uninstall removes them)
+```
+
+## Settings
+
+Settings are in `%APPDATA%\claude-launcher\config.toml`, created on first start with the
+current folder as the root. Set `CLAUDE_LAUNCHER_HOME` to use another folder.
+
+```toml
+roots = ['C:\Users\me\Documents\Repositories']   # folders shown as trees
+skip = ['_archive', 'node_modules']              # folder names never shown
+scan_depth = 3                                   # how deep to look for git repos
+remote_control = true                            # add --remote-control "<name_prefix> - <title>"
+name_prefix = ''                                 # empty = computer name
+claude_args = []                                 # extra arguments for every launch
+window = ''                                      # Windows Terminal window; '' = the launcher's
+
+[folders.'apps\backend']                         # per folder, relative to the first root
+claude_args = ['--add-dir', 'frontend']
+```
+
+Favourites, hidden items and expanded folders are kept in `state.json` next to it.
+
+## Development
+
+```powershell
+uv sync                         # environment with the dev tools
+uv run claude-launcher          # run from source
+uv run pytest                   # tests (the interface is tested headless)
+uv run ruff check . ; uv run ruff format .
+.\scripts\build_exe.ps1         # dist\claude-launcher.exe, smoke-tested
+```
+
+Code layout (`src/claude_launcher`):
+
+| Module | Role |
+| --- | --- |
+| `sessions.py` | reads and caches `~/.claude/projects`; moving sessions |
+| `model.py` | folders and sessions as a tree, search, favourites, commands |
+| `app.py` | the Textual interface |
+| `terminal.py` | opening Windows Terminal tabs, finding running sessions |
+| `config.py` | `config.toml` and `state.json` |
+| `install.py` | Windows Terminal profile, shortcut, relaunch in Windows Terminal |
+| `cli.py` | command line entry point |
+
+Releases: bump `__version__` in `src/claude_launcher/__init__.py`, update `CHANGELOG.md`, then
+tag `vX.Y.Z`. GitLab CI builds the exe on a Windows runner and publishes the release.
+
+## Licence
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+This is an independent project, not made or endorsed by Anthropic.

@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Opening Claude in Windows Terminal tabs, and finding sessions that are already running."""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import shutil
+import subprocess
+
+import psutil
+
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def running_sessions() -> dict[str, int]:
+    """Session IDs that appear on the command line of a running claude process -> PID."""
+    found: dict[str, int] = {}
+    for p in psutil.process_iter(["name"]):
+        name = (p.info.get("name") or "").lower()
+        if not name.startswith("claude"):
+            continue
+        try:
+            cmd = " ".join(p.cmdline())
+        except psutil.Error:
+            continue
+        for sid in UUID_RE.findall(cmd):
+            found[sid.lower()] = p.pid
+    return found
+
+
+def in_windows_terminal() -> bool:
+    return bool(os.environ.get("WT_SESSION"))
+
+
+def target_window(configured: str) -> str:
+    """'0' is the current window when we run inside Windows Terminal."""
+    if configured:
+        return configured
+    return "0" if in_windows_terminal() else "claude"
+
+
+def ps_quote(s: str) -> str:
+    return "'" + s.replace("'", "''") + "'"
+
+
+def claude_command(args: list[str]) -> str:
+    return "claude " + " ".join(ps_quote(a) for a in args)
+
+
+def open_tab(workdir: str, title: str, args: list[str], window: str) -> None:
+    title = title.replace(";", ",")  # ';' separates commands for wt.exe
+    cmd = f"$Host.UI.RawUI.WindowTitle = {ps_quote(title)}; {claude_command(args)}"
+    encoded = base64.b64encode(cmd.encode("utf-16-le")).decode()
+    shell = ["powershell.exe", "-NoExit", "-NoProfile", "-EncodedCommand", encoded]
+    wt = shutil.which("wt")
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if wt:
+        subprocess.Popen(
+            [
+                wt,
+                "-w",
+                target_window(window),
+                "new-tab",
+                "--title",
+                title,
+                "--suppressApplicationTitle",
+                "-d",
+                workdir,
+                *shell,
+            ],
+            **quiet,
+        )
+    else:
+        subprocess.Popen(shell, cwd=workdir, creationflags=subprocess.CREATE_NEW_CONSOLE)

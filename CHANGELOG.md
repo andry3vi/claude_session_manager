@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
+project uses [semantic versioning](https://semver.org/).
+
+## [0.1.0] - 2026-11-27
+
+First release.
+
+### Added
+- Tree of Claude Code sessions grouped by folder, with the git repos under the configured
+  roots found automatically, plus groups for other locations and folders that no longer exist.
+- Details pane: status, last activity, folder, worktree, branch, first and last prompt, and
+  the exact command that will run.
+- Open a session in a new Windows Terminal tab (Enter or double click), or start a new one in
+  any folder, optionally named; every launch can enable Remote Control.
+- Detection of sessions already open in a tab, so they are not resumed twice.
+- Favourites, hidden items, search across titles, prompts, branches and folders.
+- Move a session to another folder (for repos that were moved or renamed); the original
+  transcript is kept as a backup.
+- Command line: `--list`, `--favourites`, `--move`, `--dry-run`, `--install`, `--uninstall`.
+- Windows Terminal profile and desktop shortcut (`--install`), and a one-file `.exe` build.
+
+[0.1.0]: https://gitlab.com/REPLACE/claude-launcher/-/releases/v0.1.0
