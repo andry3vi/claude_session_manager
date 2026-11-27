@@ -56,7 +56,7 @@ Double-clicking the exe also works: it reopens itself in Windows Terminal.
 **With uv:**
 
 ```powershell
-uv tool install git+https://github.com/OWNER/claude-launcher.git
+uv tool install git+https://github.com/andry3vi/claude_session_manager.git
 claude-launcher --install
 ```
 

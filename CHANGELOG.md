@@ -22,4 +22,4 @@ First release.
 - Command line: `--list`, `--favourites`, `--move`, `--dry-run`, `--install`, `--uninstall`.
 - Windows Terminal profile and desktop shortcut (`--install`), and a one-file `.exe` build.
 
-[0.1.0]: https://github.com/OWNER/claude-launcher/releases/tag/v0.1.0
+[0.1.0]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.0
