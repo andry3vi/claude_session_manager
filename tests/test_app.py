@@ -146,3 +146,26 @@ def test_move_a_session_from_a_missing_folder(ws):
         assert app.model.index.sessions[ID1].folder == ws.path("group", "beta")
 
     run(app, script)
+
+
+def test_expanding_a_folder_shows_every_subfolder(ws):
+    (ws.root / "group" / "gamma" / "deep").mkdir()
+    app, notes = make_app(ws)
+
+    async def script(app, pilot):
+        gamma = "r:" + norm(ws.path("group", "gamma"))
+        assert gamma in app.nodes  # a plain folder, listed because "group" is expanded
+        assert "r:" + norm(ws.path("group", "gamma", "deep")) not in app.nodes  # gamma is collapsed
+        await go_to(app, pilot, "folder", "gamma")
+        await pilot.press("right")
+        await pilot.pause(0.2)
+        deep = "r:" + norm(ws.path("group", "gamma", "deep"))
+        assert deep in app.nodes
+        assert app.stree.cursor_node.data.key == gamma  # the cursor stays put
+        app.stree.move_cursor(app.nodes[gamma + "|new"])  # a plain folder offers a new session too
+        await pilot.pause(0.1)
+        await pilot.press("enter", "enter")
+        await pilot.pause(0.1)
+        assert notes[-1].startswith("[dry run] cd " + ws.path("group", "gamma") + "\n")
+
+    run(app, script)

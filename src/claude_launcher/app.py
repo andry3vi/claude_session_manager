@@ -129,6 +129,7 @@ class Launcher(App):
         self.query_text = ""
         self.show_hidden = False
         self.nodes: dict[str, TreeNode[NodeData]] = {}
+        self._listed: set[str] = set()
         self._last_click: tuple[object, float] | None = None
         self._populating = False
 
@@ -200,11 +201,13 @@ class Launcher(App):
         t = Text()
         if norm(f.path) in self.model.state.fav_folders:
             t.append("★ ", "yellow")
+        total = f.total()
         style = "bold" if f.is_repo else ""
         if f.hidden or not f.exists:
             style += " dim italic"
+        elif not total and not f.is_repo:
+            style += " dim"  # a plain folder without sessions
         t.append(f.name, style.strip())
-        total = f.total()
         if total:
             t.append(f"  {total}", "dim")
         if f.hidden:
@@ -221,6 +224,7 @@ class Launcher(App):
         filtering = bool(self.query_text.strip())
         expanded = self.model.state.expanded
         self.nodes = {}
+        self._listed = set()  # folder keys whose subfolders are shown
         self._populating = True
         tree.clear()
 
@@ -236,12 +240,19 @@ class Launcher(App):
             key = prefix + norm(f.path)
             node = parent.add(self.folder_label(f), NodeData("folder", key, folder=f), expand=exp(key))
             self.nodes[key] = node
-            if f.exists and (f.is_repo or f.sessions):
+            if f.exists:
                 nkey = key + "|new"
                 self.nodes[nkey] = node.add_leaf(Text("+ New session", "green"), NodeData("new", nkey, folder=f))
             for s in f.sessions:
                 add_session(node, s, prefix)
-            for c in f.sorted_children():
+            children = f.sorted_children()
+            if f.exists and not filtering and key in expanded:
+                # Every subfolder, not only those with sessions or a repo: new sessions can start anywhere
+                self._listed.add(key)
+                known = {norm(c.path) for c in children}
+                children += [c for c in self.model.subfolders(f.path, self.show_hidden) if norm(c.path) not in known]
+                children.sort(key=lambda c: c.name.lower())
+            for c in children:
                 add_folder(node, c, prefix)
 
         def add_group(label: str, key: str) -> TreeNode:
@@ -293,9 +304,12 @@ class Launcher(App):
 
     @on(Tree.NodeExpanded)
     def node_expanded(self, event: Tree.NodeExpanded) -> None:
-        if not self._populating and not self.query_text.strip() and event.node.data:
-            self.model.state.expanded.add(event.node.data.key)
+        data = event.node.data
+        if not self._populating and not self.query_text.strip() and data:
+            self.model.state.expanded.add(data.key)
             self.model.state.save()
+            if data.kind == "folder" and data.folder and data.folder.exists and data.key not in self._listed:
+                self.call_after_refresh(self.populate)  # list its subfolders
 
     @on(Tree.NodeCollapsed)
     def node_collapsed(self, event: Tree.NodeCollapsed) -> None:

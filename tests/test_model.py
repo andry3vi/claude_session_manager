@@ -154,3 +154,14 @@ def test_age():
     assert age(datetime(2026, 11, 24, 9, 5).timestamp(), now) == "Tue 09:05"
     assert age(datetime(2026, 3, 2).timestamp(), now) == "02 Mar"
     assert age(datetime(2025, 3, 2).timestamp(), now) == "2025-03-02"
+
+
+def test_subfolders_lists_every_folder_but_skipped_and_hidden_ones(ws):
+    for p in ("group/gamma/deep", "group/.hidden", "group/node_modules"):
+        (ws.root / p).mkdir(parents=True)
+    model = ws.model(skip=["node_modules"])
+    found = model.subfolders(ws.path("group"))
+    assert [(f.name, f.is_repo) for f in found] == [("beta", True), ("gamma", False)]
+    model.state.hidden_folders.add(ws.path("group", "gamma"))
+    assert [f.name for f in model.subfolders(ws.path("group"))] == ["beta"]
+    assert [f.hidden for f in model.subfolders(ws.path("group"), show_hidden=True)] == [False, True]

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -61,6 +62,7 @@ class Model:
         self.cfg, self.state, self.index = cfg, state, index
         self.repos: set[str] = set()
         self.pending: dict[str, Session] = {}  # started from here, no transcript yet
+        self._listing: dict[str, tuple[float, list[tuple[str, str, bool]]]] = {}
         self.rediscover()
 
     # Discovery ---------------------------------------------------------------
@@ -86,6 +88,31 @@ class Model:
                 repos.add(r)
             walk(r, 0)
         self.repos = repos
+        self._listing.clear()
+
+    def subfolders(self, path: str, show_hidden: bool = False) -> list[Folder]:
+        """Every subfolder of path (for starting a session anywhere), skipping the configured names,
+        dot folders and, unless show_hidden, hidden folders. Listings are reused for a few seconds."""
+        n = norm(path)
+        cached = self._listing.get(n)
+        if cached is None or time.monotonic() - cached[0] > 10:
+            skip = {s.lower() for s in self.cfg.skip}
+            found = []
+            try:
+                for e in os.scandir(path):
+                    if e.name.startswith(".") or e.name.lower() in skip or not e.is_dir(follow_symlinks=False):
+                        continue
+                    found.append((e.path, e.name, os.path.exists(os.path.join(e.path, ".git"))))
+            except OSError:
+                pass
+            cached = self._listing[n] = (time.monotonic(), found)
+        hidden_n = {norm(h) for h in self.state.hidden_folders}
+        out = []
+        for p, name, is_repo in cached[1]:
+            hidden = any(under(norm(p), h) for h in hidden_n)
+            if show_hidden or not hidden:
+                out.append(Folder(p, name, is_repo=is_repo, hidden=hidden))
+        return sorted(out, key=lambda f: f.name.lower())
 
     def suggest_folder(self, s: Session) -> str:
         """Where a session probably belongs now: a repo with the same name if its folder is gone."""

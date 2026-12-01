@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [semantic versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-01
+
+### Added
+- Expanding a folder lists all its subfolders, not only those with sessions or a git repo,
+  and every existing folder has a "+ New session" entry. Folders without sessions are dimmed.
+
 ## [0.1.1] - 2026-11-27
 
 ### Fixed
@@ -31,5 +37,6 @@ First release.
 - Command line: `--list`, `--favourites`, `--move`, `--dry-run`, `--install`, `--uninstall`.
 - Windows Terminal profile and desktop shortcut (`--install`), and a one-file `.exe` build.
 
+[0.1.2]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.2
 [0.1.1]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.1
 [0.1.0]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.0
