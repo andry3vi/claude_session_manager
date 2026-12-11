@@ -20,7 +20,8 @@ Folders that no longer exist
 ## Features
 
 - **Sessions by folder.** Git repos under your root folders are found automatically, including
-  ones without sessions yet. Sessions outside the roots and sessions whose folder was moved
+  ones without sessions yet, and expanding a folder lists all its subfolders, so a session can
+  start anywhere. New folders can be created from the list. Sessions outside the roots and sessions whose folder was moved
   or deleted get their own groups.
 - **Details** for the selected session: status, last activity, branch, worktree, first and last
   prompt, and the exact `claude` command that Enter runs.
@@ -29,14 +30,19 @@ Folders that no longer exist
   claude.ai/code and the Claude app.
 - **No double opening.** Sessions already running in a tab are marked `●` and are not resumed twice.
 - **Favourites, hiding and search** across titles, prompts, branches and folders.
+- **Rename or delete a session.** Deleted transcripts go to a trash folder and can be restored.
 - **Move a session** to another folder, for repos that were moved or renamed. Claude Code
   finds sessions by the folder they started in, so these could not be resumed otherwise.
 - **Fast:** transcripts can be hundreds of MB, so only their start and end are read, and the
   result is cached.
 
-The launcher only reads your sessions. The one exception is **move**, which copies a transcript
-to the new folder and keeps the original as `<id>.jsonl.moved`. Hiding a session only affects
-this list.
+The launcher only changes your sessions when you ask it to:
+- **rename** adds a title entry at the end of the transcript, as Claude Code's `/rename` does;
+- **delete** moves the transcript (and its folder of subagent transcripts) to
+  `%APPDATA%\claude-launcher\trash\`, from where it can be moved back;
+- **move** copies a transcript to the new folder and keeps the original as `<id>.jsonl.moved`.
+
+Running sessions can't be renamed, deleted or moved. Hiding a session only affects this list.
 
 ## Install
 
@@ -69,6 +75,9 @@ claude-launcher --install
 | n | new session in the selected folder (asks for an optional name) |
 | f | add or remove a favourite (folder or session) |
 | h | hide or unhide; `.` shows hidden and empty sessions |
+| e, F2 | rename the session |
+| Delete | delete the session (after confirming; it goes to the trash folder) |
+| a | create a folder inside the selected one (`a\b` creates nested folders) |
 | m | move the session so it resumes from another folder |
 | / | search (Esc clears) |
 | o | open every favourite (a favourite folder opens its latest session) |

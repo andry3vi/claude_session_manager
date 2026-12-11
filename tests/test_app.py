@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 from conftest import ID1, ID2
 
@@ -167,5 +168,51 @@ def test_expanding_a_folder_shows_every_subfolder(ws):
         await pilot.press("enter", "enter")
         await pilot.pause(0.1)
         assert notes[-1].startswith("[dry run] cd " + ws.path("group", "gamma") + "\n")
+
+    run(app, script)
+
+
+def test_rename_and_delete_a_session(ws):
+    ws.session(ws.path("alpha"), ID1, title="Before")
+    ws.session(ws.path("alpha"), ID2, title="Doomed")
+    app, _ = make_app(ws, trash_dir=ws.tmp / "trash")
+
+    async def script(app, pilot):
+        await go_to(app, pilot, "session", "Before")
+        await pilot.press("e")
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, InputScreen) and app.screen.value == "Before"
+        app.screen.query_one("Input").value = "After"
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        assert app.model.index.sessions[ID1].title == "After"
+        await go_to(app, pilot, "session", "Doomed")
+        await pilot.press("delete", "enter")
+        await pilot.pause(0.2)
+        assert ID2 not in app.model.index.sessions
+        assert not any(k.endswith(ID2) for k in app.nodes)
+        assert any((ws.tmp / "trash").rglob(f"{ID2}.jsonl"))
+
+    run(app, script)
+
+
+def test_create_a_folder(ws):
+    app, notes = make_app(ws)
+
+    async def script(app, pilot):
+        await go_to(app, pilot, "folder", "group")
+        await pilot.press("a")
+        await pilot.pause(0.1)
+        await pilot.press(*"new", "backslash", *"sub", "enter")
+        await pilot.pause(0.3)
+        path = ws.path("group", "new", "sub")
+        assert os.path.isdir(path)
+        assert app.stree.cursor_node.data.key == "r:" + norm(path)  # selected, ready for n
+        assert "r:" + norm(path) + "|new" in app.nodes
+        await pilot.press("a")
+        await pilot.pause(0.1)
+        await pilot.press("full_stop", "full_stop", "enter")
+        await pilot.pause(0.1)
+        assert "Not a valid folder name" in notes[-1]
 
     run(app, script)

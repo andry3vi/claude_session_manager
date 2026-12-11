@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from rich.text import Text
 from textual import on, work
@@ -18,8 +20,9 @@ from textual.widgets import Footer, Header, Input, Label, Static, Tree
 from textual.widgets.tree import TreeNode
 
 from claude_launcher import terminal
+from claude_launcher.config import data_dir
 from claude_launcher.model import Folder, Model, age, clip
-from claude_launcher.sessions import Session, move_session, norm
+from claude_launcher.sessions import Session, delete_session, move_session, norm, rename_session
 
 
 @dataclass
@@ -113,6 +116,10 @@ class Launcher(App):
         Binding("f", "favourite", "Favourite"),
         Binding("h", "hide", "Hide"),
         Binding("m", "move", "Move"),
+        Binding("e", "rename", "Rename"),
+        Binding("F2", "rename", "Rename", show=False),
+        Binding("delete", "delete", "Delete"),
+        Binding("a", "add_folder", "New folder"),
         Binding("full_stop", "toggle_hidden", "Show hidden"),
         Binding("slash", "search", "Search"),
         Binding("o", "open_favourites", "Open favourites"),
@@ -120,9 +127,12 @@ class Launcher(App):
         Binding("q", "quit", "Quit"),
     ]
 
-    def __init__(self, model: Model, dry_run: bool = False, startup_msg: str | None = None) -> None:
+    def __init__(
+        self, model: Model, dry_run: bool = False, startup_msg: str | None = None, trash_dir: Path | None = None
+    ) -> None:
         super().__init__()
         self.model = model
+        self.trash_dir = trash_dir or data_dir() / "trash"
         self.dry_run = dry_run
         self.startup_msg = startup_msg
         self.running: dict[str, int] = {}
@@ -216,9 +226,9 @@ class Launcher(App):
             t.append("  ●", "green")
         return t
 
-    def populate(self) -> None:
+    def populate(self, select: str | None = None) -> None:
         tree = self.stree
-        keep = tree.cursor_node.data.key if tree.cursor_node and tree.cursor_node.data else None
+        keep = select or (tree.cursor_node.data.key if tree.cursor_node and tree.cursor_node.data else None)
         keep_line = tree.cursor_line
         view = self.model.build(self.query_text, self.show_hidden)
         filtering = bool(self.query_text.strip())
@@ -394,7 +404,7 @@ class Launcher(App):
             if norm(f.path) in self.model.state.fav_folders:
                 row("Favourite", "yes", "yellow")
             if f.exists:
-                t.append("\nn starts a new session here", "dim")
+                t.append("\nn starts a new session here, a creates a subfolder", "dim")
         else:
             t.append(str(node.label) + "\n", "bold")
         box.update(t)
@@ -548,6 +558,112 @@ class Launcher(App):
         )
         hint = "Enter: move   Esc: cancel   (relative paths start at the first root)"
         self.push_screen(InputScreen(message, "Folder", self.model.suggest_folder(s), hint), move)
+
+    def action_rename(self) -> None:
+        data = self.current()
+        if not data or data.kind != "session" or not data.session:
+            self.notify("Select a session to rename.")
+            return
+        s = data.session
+        if self.is_open(s):
+            self.notify(f"Close '{s.title}' first: it is open in a tab (or use /rename there).", markup=False)
+            return
+
+        def rename(name: str | None) -> None:
+            if not name or name == s.title:
+                return
+            try:
+                rename_session(s, name)
+            except (OSError, ValueError) as e:
+                self.notify(f"Couldn't rename: {e}", severity="error", markup=False)
+                return
+            self.model.index.refresh()
+            self.populate()
+            self.notify(f"Renamed to '{name}'.", markup=False)
+
+        message = Text.assemble(("Rename session\n", "bold"), (s.folder, "dim"))
+        self.push_screen(InputScreen(message, "New name", s.custom_title or s.title), rename)
+
+    def action_delete(self) -> None:
+        data = self.current()
+        if not data or data.kind != "session" or not data.session:
+            self.notify("Select a session to delete.")
+            return
+        s = data.session
+        if self.is_open(s):
+            self.notify(f"Close '{s.title}' first: it is open in a tab.", severity="warning", markup=False)
+            return
+
+        def delete(yes: bool | None) -> None:
+            if not yes:
+                return
+            try:
+                dst = delete_session(s, self.trash_dir)
+            except OSError as e:
+                self.notify(f"Couldn't delete: {e}", severity="error", markup=False)
+                return
+            st = self.model.state
+            st.fav_sessions.discard(s.id)
+            st.hidden_sessions.discard(s.id)
+            st.save()
+            self.model.index.refresh()
+            self.populate()
+            self.notify(f"Deleted '{s.title}'. It can be restored from\n{dst.parent}", markup=False, timeout=10)
+
+        self.push_screen(
+            ConfirmScreen(
+                f"Delete the session '{clip(s.title, 60)}'?\n"
+                f"The transcript is moved to {self.trash_dir}, from where it can be restored."
+            ),
+            delete,
+        )
+
+    def action_add_folder(self) -> None:
+        data = self.current()
+        if not data:
+            return
+        if data.kind == "session" and data.session:
+            parent_path, key = data.session.folder, None
+        elif data.folder:
+            parent_path, key = data.folder.path, data.key.removesuffix("|new")
+        else:
+            self.notify("Select the folder to create the new one in.")
+            return
+        if not os.path.isdir(parent_path):
+            self.notify("That folder no longer exists.", severity="error")
+            return
+
+        def create(name: str | None) -> None:
+            if not name:
+                return
+            parts = re.split(r"[\\/]+", name.strip().strip("\\/"))
+            if any(p in ("", ".", "..") or re.search(r'[<>:"|?*]', p) or p != p.rstrip(". ") for p in parts):
+                self.notify(f"Not a valid folder name: {name}", severity="error", markup=False)
+                return
+            path = os.path.join(parent_path, *parts)
+            if os.path.exists(path):
+                self.notify(f"Already exists: {path}", severity="warning", markup=False)
+                return
+            try:
+                os.makedirs(path)
+            except OSError as e:
+                self.notify(f"Couldn't create the folder: {e}", severity="error", markup=False)
+                return
+            self.model.forget_listing(parent_path)
+            prefix = key[:2] if key and key[1:2] == ":" else "r:"
+            # Open the parent and every new level, so the new folder and its "+ New session" are visible
+            cur, keys = parent_path, [prefix + norm(parent_path)]
+            for p in parts:
+                cur = os.path.join(cur, p)
+                keys.append(prefix + norm(cur))
+            self.model.state.expanded.update(keys)
+            self.model.state.save()
+            self.populate(select=keys[-1])
+            self.notify(f"Created {path}\nPress n to start a session in it.", markup=False)
+
+        message = Text.assemble(("New folder in\n", "bold"), parent_path)
+        hint = "Enter: create   Esc: cancel   (a\\b creates nested folders)"
+        self.push_screen(InputScreen(message, "Folder name", hint=hint), create)
 
     def action_toggle_hidden(self) -> None:
         self.show_hidden = not self.show_hidden

@@ -202,6 +202,41 @@ def move_session(s: Session, dest: str, projects_dir: Path = PROJECTS_DIR) -> tu
     return dst, renamed
 
 
+def rename_session(s: Session, name: str) -> None:
+    """Give session s a new name, the way Claude Code's /rename does: a custom-title entry
+    appended to the transcript (the latest one wins)."""
+    name = name.strip()
+    if not name:
+        raise ValueError("The name is empty.")
+    entry = json.dumps(
+        {"type": "custom-title", "customTitle": name, "sessionId": s.id}, ensure_ascii=False, separators=(",", ":")
+    )
+    with open(s.file, "rb+") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write(entry.encode("utf-8") + b"\n")
+
+
+def delete_session(s: Session, trash_dir: Path) -> Path:
+    """Move session s's transcript (and its folder of subagent transcripts and tool results) into
+    trash_dir/<project folder name>/, where it can be restored by moving it back.
+    Returns the transcript's new path."""
+    src = Path(s.file)
+    dst_dir = trash_dir / src.parent.name
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst = dst_dir / src.name
+    if dst.exists():
+        dst = dst_dir / f"{src.stem}.{int(datetime.now().timestamp())}{src.suffix}"
+    shutil.move(src, dst)
+    side = src.parent / src.stem
+    if side.is_dir():
+        shutil.move(side, dst_dir / dst.stem)
+    return dst
+
+
 def repo_folder(cwd: str) -> str:
     """Sessions run in <repo>\\.claude\\worktrees\\<name> belong to <repo>."""
     return WORKTREE_RE.sub("", cwd)

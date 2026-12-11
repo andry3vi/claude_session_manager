@@ -90,6 +90,10 @@ class Model:
         self.repos = repos
         self._listing.clear()
 
+    def forget_listing(self, path: str) -> None:
+        """Read path's subfolders again next time (after creating one)."""
+        self._listing.pop(norm(path), None)
+
     def subfolders(self, path: str, show_hidden: bool = False) -> list[Folder]:
         """Every subfolder of path (for starting a session anywhere), skipping the configured names,
         dot folders and, unless show_hidden, hidden folders. Listings are reused for a few seconds."""

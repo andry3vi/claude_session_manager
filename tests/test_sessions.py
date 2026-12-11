@@ -117,3 +117,27 @@ def test_move_refuses_same_folder_and_existing_target(ws):
     )
     with pytest.raises(FileExistsError):
         move_session(s, other, ws.projects)
+
+
+def test_rename_appends_a_title_that_wins(ws):
+    from claude_launcher.sessions import rename_session
+
+    f = ws.session(ws.path("alpha"), ID1, title="Old name")
+    f.write_bytes(f.read_bytes().rstrip(b"\n"))  # also when the last line has no newline
+    rename_session(ws.index().sessions[ID1], "New ‘name’")
+    s = ws.index().sessions[ID1]
+    assert s.custom_title == "New ‘name’" and s.first_prompt == "hello"
+    assert all(json.loads(line) for line in f.read_text(encoding="utf-8").splitlines())
+
+
+def test_delete_moves_the_transcript_to_the_trash(ws):
+    from claude_launcher.sessions import delete_session
+
+    f = ws.session(ws.path("alpha"), ID1)
+    (f.parent / ID1 / "subagents").mkdir(parents=True)
+    trash = ws.tmp / "trash"
+    dst = delete_session(ws.index().sessions[ID1], trash)
+    assert dst == trash / f.parent.name / f.name and dst.exists()
+    assert (trash / f.parent.name / ID1 / "subagents").is_dir()
+    assert not f.exists() and not (f.parent / ID1).exists()
+    assert ID1 not in ws.index().sessions
