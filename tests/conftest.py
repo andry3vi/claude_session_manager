@@ -76,8 +76,8 @@ class Workspace:
     def session(self, cwd: str, sid: str, **kw) -> Path:
         return write_session(self.projects, cwd, sid, **kw)
 
-    def index(self) -> SessionIndex:
-        ix = SessionIndex(self.tmp / "cache" / "index.json", self.projects)
+    def index(self, projects_dirs: dict[str, Path] | None = None) -> SessionIndex:
+        ix = SessionIndex(self.tmp / "cache" / "index.json", projects_dirs or {"": self.projects})
         ix.refresh()
         return ix
 

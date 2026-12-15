@@ -78,6 +78,33 @@ class InputScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+class NewSessionScreen(InputScreen):
+    """Asks for a name; Tab switches between accounts (read .account afterwards)."""
+
+    BINDINGS = [Binding("tab", "next_account", "Account", priority=True)]
+
+    def __init__(self, message: Text | str, accounts: list[str], account: str) -> None:
+        super().__init__(message, "Session name (optional)", hint="Enter: start   Tab: switch account   Esc: cancel")
+        self.accounts, self.account = accounts, account
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label(self.message)
+            yield Label(self.account_text(), id="account")
+            yield Input(placeholder=self.placeholder)
+            yield Label(self.hint, classes="hint")
+
+    def account_text(self) -> Text:
+        t = Text("account: ", "dim")
+        for a in self.accounts:
+            t.append(f" {a} ", "bold reverse" if a == self.account else "dim")
+        return t
+
+    def action_next_account(self) -> None:
+        self.account = self.accounts[(self.accounts.index(self.account) + 1) % len(self.accounts)]
+        self.query_one("#account", Label).update(self.account_text())
+
+
 class ConfirmScreen(ModalScreen[bool]):
     BINDINGS = [
         Binding("y", "answer(True)", "Yes"),
@@ -203,6 +230,8 @@ class Launcher(App):
             t.append("  rc", "cyan")
         if s.worktree:
             t.append("  wt", "magenta")
+        if s.account != self.model.cfg.default_account:
+            t.append(f"  {s.account}", "blue")
         if hidden:
             t.append("  hidden" if s.has_prompt else "  empty", "dim")
         return t
@@ -363,6 +392,8 @@ class Launcher(App):
                 row("Status", f"open in a tab (pid {self.running[s.id]})", "green")
             else:
                 row("Status", "not running")
+            if s.account:
+                row("Account", s.account)
             row("Last activity", s.when.strftime("%Y-%m-%d %H:%M"))
             row("Folder", s.folder, "" if os.path.isdir(s.folder) else "red")
             if s.worktree:
@@ -387,7 +418,9 @@ class Launcher(App):
                 if os.path.isdir(s.folder):
                     workdir, args = self.model.resume_args(s)
                     t.append("\nEnter runs\n", "bold")
-                    t.append(f"cd {workdir}\n{terminal.claude_command(args)}\n", "dim")
+                    t.append(
+                        f"cd {workdir}\n{terminal.claude_command(args, self.model.cfg.config_dir(s.account))}\n", "dim"
+                    )
                 else:
                     t.append("\nThe folder is gone: press m to move the session to its new place.\n", "yellow")
         elif data.kind in ("folder", "new") and data.folder:
@@ -398,6 +431,8 @@ class Launcher(App):
             row("Sessions", f"{len(f.sessions)} here, {f.total()} including subfolders")
             if f.sessions:
                 row("Last activity", age(f.sessions[0].mtime))
+            if self.model.cfg.accounts:
+                row("New sessions", f"account {self.model.cfg.folder_account(f.path)}")
             extra = self.model.cfg.folder_args(f.path)
             if extra:
                 row("Extra args", " ".join(extra))
@@ -429,11 +464,14 @@ class Launcher(App):
         else:
             node.toggle()
 
-    def launch(self, workdir: str, title: str, args: list[str]) -> None:
+    def launch(self, workdir: str, title: str, args: list[str], account: str) -> None:
+        config_dir = self.model.cfg.config_dir(account)
         if self.dry_run:
-            self.notify(f"[dry run] cd {workdir}\n{terminal.claude_command(args)}", markup=False, timeout=15)
+            self.notify(
+                f"[dry run] cd {workdir}\n{terminal.claude_command(args, config_dir)}", markup=False, timeout=15
+            )
             return
-        terminal.open_tab(workdir, title, args, self.model.cfg.window)
+        terminal.open_tab(workdir, title, args, self.model.cfg.window, config_dir)
         self.notify(f"Opened {title}", markup=False)
         self.set_timer(3, self.refresh_running)
 
@@ -452,19 +490,28 @@ class Launcher(App):
                 markup=False,
             )
             return False
-        self.launch(workdir, clip(s.title, 30), args)
+        self.launch(workdir, clip(s.title, 30), args, s.account)
         return True
 
     def new_session(self, folder: Folder) -> None:
         if not folder.exists:
             self.notify("That folder no longer exists.", severity="error")
             return
+        accounts = list(self.model.cfg.accounts)
+        account = self.model.cfg.folder_account(folder.path)
+        message = Text.assemble(("New session in\n", "bold"), folder.path)
+        if len(accounts) > 1:
+            screen = NewSessionScreen(message, accounts, account)
+        else:
+            screen = InputScreen(message, "Session name (optional)", hint="Enter: start   Esc: cancel")
 
         def start(name: str | None) -> None:
             if name is None:
                 return
+            chosen = screen.account if isinstance(screen, NewSessionScreen) else account
             sid = str(uuid.uuid4())
-            self.launch(folder.path, clip(name or folder.name, 30), self.model.new_args(folder.path, name, sid))
+            args = self.model.new_args(folder.path, name, sid, chosen)
+            self.launch(folder.path, clip(name or folder.name, 30), args, chosen)
             if not self.dry_run:
                 self.model.pending[sid] = Session(
                     id=sid,
@@ -474,12 +521,12 @@ class Launcher(App):
                     cwd=folder.path,
                     custom_title=name or None,
                     folder=folder.path,
+                    account=chosen,
                     extra={"pending": True},
                 )
                 self.populate()
 
-        message = Text.assemble(("New session in\n", "bold"), folder.path)
-        self.push_screen(InputScreen(message, "Session name (optional)", hint="Enter: start   Esc: cancel"), start)
+        self.push_screen(screen, start)
 
     def action_new_session(self) -> None:
         data = self.current()
@@ -541,7 +588,7 @@ class Launcher(App):
                 self.notify(f"Not a folder: {target}", severity="error", markup=False)
                 return
             try:
-                _, renamed = move_session(s, target, self.model.index.projects_dir)
+                _, renamed = move_session(s, target)
             except (OSError, ValueError) as e:
                 self.notify(f"Couldn't move: {e}", severity="error", markup=False)
                 return
@@ -593,12 +640,14 @@ class Launcher(App):
         if self.is_open(s):
             self.notify(f"Close '{s.title}' first: it is open in a tab.", severity="warning", markup=False)
             return
+        # Other accounts get their own trash folder, so it is clear where to restore from
+        trash_dir = self.trash_dir / s.account if self.model.cfg.config_dir(s.account) else self.trash_dir
 
         def delete(yes: bool | None) -> None:
             if not yes:
                 return
             try:
-                dst = delete_session(s, self.trash_dir)
+                dst = delete_session(s, trash_dir)
             except OSError as e:
                 self.notify(f"Couldn't delete: {e}", severity="error", markup=False)
                 return
@@ -613,7 +662,7 @@ class Launcher(App):
         self.push_screen(
             ConfirmScreen(
                 f"Delete the session '{clip(s.title, 60)}'?\n"
-                f"The transcript is moved to {self.trash_dir}, from where it can be restored."
+                f"The transcript is moved to {trash_dir}, from where it can be restored."
             ),
             delete,
         )

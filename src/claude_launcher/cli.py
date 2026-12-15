@@ -19,9 +19,10 @@ from claude_launcher.sessions import SessionIndex, move_session
 def build_model(home=None) -> tuple[Model, bool]:
     home = home or data_dir()
     created = ensure_config(home / "config.toml", os.getcwd())
-    index = SessionIndex(home / "cache" / "index.json")
+    cfg = load_config(home / "config.toml")
+    index = SessionIndex(home / "cache" / "index.json", cfg.projects_dirs())
     index.refresh()
-    return Model(load_config(home / "config.toml"), State(home / "state.json"), index), created
+    return Model(cfg, State(home / "state.json"), index), created
 
 
 def selftest(model: Model) -> None:
@@ -107,7 +108,7 @@ def run(argv: list[str] | None = None) -> None:
     if args.list:
         if note:
             print(note)
-        print(format_view(model.build(), terminal.running_sessions()))
+        print(format_view(model.build(), terminal.running_sessions(), model.cfg.default_account))
         return
 
     if args.move:
@@ -138,10 +139,11 @@ def run(argv: list[str] | None = None) -> None:
     if args.favourites:
         for s in model.favourite_targets(terminal.running_sessions()):
             workdir, cargs = model.resume_args(s)
+            config_dir = model.cfg.config_dir(s.account)
             if args.dry_run:
-                print(f"[dry run] {s.title}\n    cd {workdir}; {terminal.claude_command(cargs)}")
+                print(f"[dry run] {s.title}\n    cd {workdir}; {terminal.claude_command(cargs, config_dir)}")
             elif os.path.isdir(workdir):
-                terminal.open_tab(workdir, clip(s.title, 30), cargs, model.cfg.window)
+                terminal.open_tab(workdir, clip(s.title, 30), cargs, model.cfg.window, config_dir)
                 print(f"opened {s.title}")
                 time.sleep(0.8)
         return

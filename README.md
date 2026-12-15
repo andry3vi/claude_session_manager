@@ -33,6 +33,8 @@ Folders that no longer exist
 - **Rename or delete a session.** Deleted transcripts go to a trash folder and can be restored.
 - **Move a session** to another folder, for repos that were moved or renamed. Claude Code
   finds sessions by the folder they started in, so these could not be resumed otherwise.
+- **Several accounts.** Sessions of, say, a personal and a work account appear in one tree, and each
+  opens with its own login, at the same time if you like. See [Several accounts](#several-accounts).
 - **Fast:** transcripts can be hundreds of MB, so only their start and end are read, and the
   result is cached.
 
@@ -72,7 +74,7 @@ claude-launcher --install
 | --- | --- |
 | ↑ ↓ ← → | move, expand and collapse |
 | Enter, double click | resume the session, or start one on **+ New session** |
-| n | new session in the selected folder (asks for an optional name) |
+| n | new session in the selected folder (asks for an optional name; Tab switches account) |
 | f | add or remove a favourite (folder or session) |
 | h | hide or unhide; `.` shows hidden and empty sessions |
 | e, F2 | rename the session |
@@ -85,7 +87,7 @@ claude-launcher --install
 | q | quit |
 
 Marks: `●` open in a tab · `◌` just started · `★` favourite · `rc` Remote Control used ·
-`wt` ran in a worktree.
+`wt` ran in a worktree · an account name: belongs to an account other than the default.
 
 Command line:
 
@@ -116,6 +118,41 @@ claude_args = ['--add-dir', 'frontend']
 ```
 
 Favourites, hidden items and expanded folders are kept in `state.json` next to it.
+
+### Several accounts
+
+Claude Code keeps the login, settings and sessions of an account in one folder, normally
+`~/.claude`, and `CLAUDE_CONFIG_DIR` selects another. Log in to the second account once, in a
+new PowerShell window:
+
+```powershell
+$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-work"
+claude auth login --email me@company.com    # add --sso if your company uses it
+claude auth status                          # check the email and organization
+```
+
+Then describe the accounts in `config.toml`:
+
+```toml
+default_account = 'personal'        # above the first [section]; if left out, the first account
+
+[accounts.personal]                 # no config_dir: the normal ~/.claude
+
+[accounts.work]
+config_dir = '~/.claude-work'
+remote_control = false              # optional; e.g. if the organization hasn't enabled it
+
+[folders.'company']                 # new sessions here and in its subfolders use work
+account = 'work'
+```
+
+Restart the launcher after changing it. A session always resumes with the account it was started
+in; for a new one, Tab in the dialog switches account. Only the accounts listed are shown, so keep
+one without `config_dir` to see the sessions in `~/.claude`. Rename, move and delete stay within the
+account (sessions deleted from an account with a `config_dir` go to `trash\<account>\`).
+
+The second folder starts empty: settings, the global `CLAUDE.md`, skills, plugins and MCP servers
+are not shared. Copy over `settings.json` and `CLAUDE.md` if you want the same ones.
 
 ## Development
 

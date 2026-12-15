@@ -83,7 +83,7 @@ def test_same_session_twice_keeps_the_fuller_copy(ws):
 def test_move_session(ws):
     old = ws.session(ws.path("group", "gone"), ID1, title="Moving")
     s = ws.index().sessions[ID1]
-    new, renamed = move_session(s, ws.path("alpha"), ws.projects)
+    new, renamed = move_session(s, ws.path("alpha"))
 
     assert renamed
     assert new.parent == project_dir_for(ws.path("alpha"), ws.projects)
@@ -96,7 +96,7 @@ def test_move_session(ws):
 
 def test_leftovers_at_the_old_place_are_ignored(ws):
     old = ws.session(ws.path("group", "gone"), ID1, title="Moving")
-    move_session(ws.index().sessions[ID1], ws.path("alpha"), ws.projects)
+    move_session(ws.index().sessions[ID1], ws.path("alpha"))
     # A session that was still running keeps writing to its old file
     old.write_text(dump({"type": "user", "cwd": ws.path("group", "gone"), "pad": "x" * 5000}) + "\n")
     ix = ws.index()
@@ -107,7 +107,7 @@ def test_move_refuses_same_folder_and_existing_target(ws):
     ws.session(ws.path("alpha"), ID1)
     s = ws.index().sessions[ID1]
     with pytest.raises(ValueError):
-        move_session(s, ws.path("alpha"), ws.projects)
+        move_session(s, ws.path("alpha"))
     ws.session(ws.path("group", "beta"), ID1)
     s = ws.index().sessions[ID1]
     other = (
@@ -116,7 +116,7 @@ def test_move_refuses_same_folder_and_existing_target(ws):
         else ws.path("group", "beta")
     )
     with pytest.raises(FileExistsError):
-        move_session(s, other, ws.projects)
+        move_session(s, other)
 
 
 def test_rename_appends_a_title_that_wins(ws):

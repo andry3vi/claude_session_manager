@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [semantic versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-15
+
+### Added
+- Several Claude accounts (`[accounts.<name>]` in `config.toml`), each with its own Claude Code
+  folder: their sessions appear in one tree, marked with the account, and resume with its login.
+  New sessions use the folder's `account` or `default_account`; Tab in the dialog switches.
+  Remote Control can be set per account. Without `[accounts]` nothing changes.
+
 ## [0.1.3] - 2026-12-11
 
 ### Added
@@ -45,6 +53,7 @@ First release.
 - Command line: `--list`, `--favourites`, `--move`, `--dry-run`, `--install`, `--uninstall`.
 - Windows Terminal profile and desktop shortcut (`--install`), and a one-file `.exe` build.
 
+[0.2.0]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.2.0
 [0.1.3]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.3
 [0.1.2]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.2
 [0.1.1]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.1

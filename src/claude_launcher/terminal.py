@@ -45,13 +45,19 @@ def ps_quote(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
-def claude_command(args: list[str]) -> str:
-    return "claude " + " ".join(ps_quote(a) for a in args)
+def claude_command(args: list[str], config_dir: str | None = None) -> str:
+    """config_dir chooses the account: "" = the normal ~/.claude, None = whatever the environment says.
+
+    It is set in the command because a new tab gets Windows Terminal's environment, not ours."""
+    env = ""
+    if config_dir is not None:
+        env = f"$env:CLAUDE_CONFIG_DIR = {ps_quote(config_dir) if config_dir else '$null'}; "
+    return env + "claude " + " ".join(ps_quote(a) for a in args)
 
 
-def open_tab(workdir: str, title: str, args: list[str], window: str) -> None:
+def open_tab(workdir: str, title: str, args: list[str], window: str, config_dir: str | None = None) -> None:
     title = title.replace(";", ",")  # ';' separates commands for wt.exe
-    cmd = f"$Host.UI.RawUI.WindowTitle = {ps_quote(title)}; {claude_command(args)}"
+    cmd = f"$Host.UI.RawUI.WindowTitle = {ps_quote(title)}; {claude_command(args, config_dir)}"
     encoded = base64.b64encode(cmd.encode("utf-16-le")).decode()
     shell = ["powershell.exe", "-NoExit", "-NoProfile", "-EncodedCommand", encoded]
     wt = shutil.which("wt")

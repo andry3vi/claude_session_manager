@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Index of Claude Code sessions stored in ~/.claude/projects.
+"""Index of Claude Code sessions stored in ~/.claude/projects (and the same folder of other accounts).
 
 Each session is a .jsonl transcript. Some are hundreds of MB, so only the
 start and the end of each file are read, and the result is cached per file
@@ -16,7 +16,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-PROJECTS_DIR = Path.home() / ".claude" / "projects"
+DEFAULT_CONFIG_DIR = Path.home() / ".claude"
+PROJECTS_DIR = DEFAULT_CONFIG_DIR / "projects"
 CACHE_VERSION = 2
 
 HEAD_BYTES = 256 * 1024
@@ -100,6 +101,7 @@ class Session:
 
     # Filled in after loading
     folder: str = ""  # repo folder it belongs to (worktree mapped back)
+    account: str = ""  # whose projects folder it is in
     extra: dict = field(default_factory=dict)
 
     @property
@@ -157,13 +159,13 @@ def read_session(path: Path, size: int, mtime: float) -> Session:
 MOVED_MARKER = ".moved-to"  # <id>.jsonl.moved-to next to a moved transcript: ignore what's left there
 
 
-def project_dir_for(folder: str, projects_dir: Path = PROJECTS_DIR) -> Path:
+def project_dir_for(folder: str, projects_dir: Path) -> Path:
     """Where Claude Code keeps the transcripts of sessions started in folder."""
     return projects_dir / re.sub(r"[^A-Za-z0-9]", "-", os.path.normpath(folder).rstrip("\\/"))
 
 
-def move_session(s: Session, dest: str, projects_dir: Path = PROJECTS_DIR) -> tuple[Path, bool]:
-    """Make session s resumable from folder dest.
+def move_session(s: Session, dest: str) -> tuple[Path, bool]:
+    """Make session s resumable from folder dest, within the same account.
 
     The transcript is copied into dest's project folder with its working folder
     rewritten to dest. The original is kept, renamed to <id>.jsonl.moved, and a
@@ -173,7 +175,7 @@ def move_session(s: Session, dest: str, projects_dir: Path = PROJECTS_DIR) -> tu
     """
     src = Path(s.file)
     dest = os.path.normpath(dest)
-    dst_dir = project_dir_for(dest, projects_dir)
+    dst_dir = project_dir_for(dest, src.parent.parent)
     if norm(str(dst_dir)) == norm(str(src.parent)):
         raise ValueError("The session already belongs to that folder.")
     dst = dst_dir / src.name
@@ -246,10 +248,14 @@ def norm(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
+def under(path_n: str, root_n: str) -> bool:
+    return path_n == root_n or path_n.startswith(root_n.rstrip("\\/") + os.sep)
+
+
 class SessionIndex:
-    def __init__(self, cache_file: Path, projects_dir: Path = PROJECTS_DIR):
+    def __init__(self, cache_file: Path, projects_dirs: dict[str, Path] | None = None):
         self.cache_file = cache_file
-        self.projects_dir = projects_dir
+        self.projects_dirs = projects_dirs or {"": PROJECTS_DIR}  # account -> folder
         self.sessions: dict[str, Session] = {}
         self._cache: dict[str, dict] = {}
         try:
@@ -263,8 +269,10 @@ class SessionIndex:
         """Re-read changed transcripts. Returns True if anything changed."""
         seen: dict[str, Session] = {}
         changed = False
-        if self.projects_dir.is_dir():
-            for proj in os.scandir(self.projects_dir):
+        for account, projects_dir in self.projects_dirs.items():
+            if not projects_dir.is_dir():
+                continue
+            for proj in os.scandir(projects_dir):
                 if not proj.is_dir():
                     continue
                 entries = list(os.scandir(proj.path))
@@ -291,6 +299,7 @@ class SessionIndex:
                     if not s.cwd:
                         continue
                     s.folder = repo_folder(s.cwd)
+                    s.account = account
                     if s.id in seen and seen[s.id].size >= s.size:  # same session twice: keep the fuller one
                         continue
                     seen[s.id] = s

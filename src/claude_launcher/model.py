@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from claude_launcher.config import Config, State
-from claude_launcher.sessions import Session, SessionIndex, norm
+from claude_launcher.sessions import Session, SessionIndex, norm, under
 
 
 @dataclass
@@ -51,10 +51,6 @@ def age(ts: float, now: datetime | None = None) -> str:
     if d.year == now.year:
         return d.strftime("%d %b")
     return d.strftime("%Y-%m-%d")
-
-
-def under(path_n: str, root_n: str) -> bool:
-    return path_n == root_n or path_n.startswith(root_n.rstrip("\\/") + os.sep)
 
 
 class Model:
@@ -139,19 +135,21 @@ class Model:
         return max(named, key=lambda s: s.mtime) if named else None
 
     # Commands ----------------------------------------------------------------
-    def rc_args(self, title: str) -> list[str]:
-        if not self.cfg.remote_control:
+    def rc_args(self, title: str, account: str) -> list[str]:
+        acc = self.cfg.accounts.get(account)
+        enabled = self.cfg.remote_control if acc is None or acc.remote_control is None else acc.remote_control
+        if not enabled:
             return []
         return ["--remote-control", f"{self.cfg.name_prefix} - {clip(title, 40)}"]
 
     def resume_args(self, s: Session) -> tuple[str, list[str]]:
         workdir = s.worktree if s.worktree and os.path.isdir(s.worktree) else s.folder
-        args = ["--resume", s.id, *self.rc_args(s.title)]
+        args = ["--resume", s.id, *self.rc_args(s.title, s.account)]
         return workdir, args + self.cfg.claude_args + self.cfg.folder_args(s.folder)
 
-    def new_args(self, folder: str, name: str, sid: str) -> list[str]:
+    def new_args(self, folder: str, name: str, sid: str, account: str = "") -> list[str]:
         args = ["--session-id", sid] + (["-n", name] if name else [])
-        args += self.rc_args(name or os.path.basename(folder))
+        args += self.rc_args(name or os.path.basename(folder), account)
         return args + self.cfg.claude_args + self.cfg.folder_args(folder)
 
     # Tree --------------------------------------------------------------------
@@ -173,7 +171,7 @@ class Model:
             return show_hidden or (s.id not in st.hidden_sessions and s.has_prompt)
 
         def session_matches(s: Session) -> bool:
-            hay = " ".join(filter(None, (s.title, s.first_prompt, s.last_prompt, s.branch, s.id, s.folder)))
+            hay = " ".join(filter(None, (s.title, s.first_prompt, s.last_prompt, s.branch, s.id, s.folder, s.account)))
             return q in hay.lower()
 
         # Folders: git repos + folders with sessions (+ sessions just started from here)
@@ -268,7 +266,7 @@ class Model:
         return [s for s in targets if s.id not in running and not s.extra.get("pending")]
 
 
-def format_view(view: View, running: dict[str, int]) -> str:
+def format_view(view: View, running: dict[str, int], default_account: str = "") -> str:
     """Plain-text tree (for --list)."""
     lines: list[str] = []
 
@@ -276,7 +274,8 @@ def format_view(view: View, running: dict[str, int]) -> str:
         mark = "●" if s.id in running else " "
         where = f"  [{os.path.basename(s.folder)}]" if show_folder else ""
         rc = "  rc" if s.remote else ""
-        lines.append(f"{indent}{mark} {clip(s.title, 60)}{where}  {age(s.mtime)}{rc}")
+        acc = f"  {s.account}" if s.account != default_account else ""
+        lines.append(f"{indent}{mark} {clip(s.title, 60)}{where}  {age(s.mtime)}{rc}{acc}")
 
     def fol(f: Folder, indent: str) -> None:
         total = f.total()
