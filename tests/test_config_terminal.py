@@ -71,6 +71,16 @@ def test_open_tab_runs_windows_terminal(monkeypatch):
     assert script.endswith("claude '--resume' 'id'")
 
 
+def test_shortcut_without_windows_terminal(monkeypatch):
+    from claude_launcher import install
+
+    monkeypatch.setattr(install.shutil, "which", lambda name: None)
+    monkeypatch.setattr(install, "launcher_command", lambda: [r"C:\x\claude-launcher.exe"])
+    assert install.shortcut_target(r"C:\work") == (r"C:\x\claude-launcher.exe", "")
+    monkeypatch.setattr(install.shutil, "which", lambda name: r"C:\wt.exe")
+    assert install.shortcut_target(r"C:\work") == (r"C:\wt.exe", install.shortcut_arguments(r"C:\work"))
+
+
 def test_shortcut_starts_the_launcher_without_the_profile():
     from claude_launcher import install
 

@@ -62,6 +62,17 @@ This adds a **Claude launcher** profile to Windows Terminal and a desktop shortc
 double-clicking the exe also works (it reopens itself in Windows Terminal), and so does a shortcut
 you make yourself (right-click the exe, *Send to > Desktop*).
 
+**Updates:** the exe looks for a new release when it starts, at most once a day, and asks before
+installing it. The download is checked against the published SHA-256 checksum, and the old version
+stays if anything fails. *Check for updates* in the settings (`s`) looks at once;
+`check_updates = false` in `config.toml` turns the automatic check off. Versions before 0.4.0 can't
+update themselves: close the launcher and replace the exe by hand, once.
+
+**From a clone of this repo** (needs `git` and [uv](https://docs.astral.sh/uv/)): double-click
+`update.cmd`. It pulls, builds and tests the exe, and installs it in
+`%LOCALAPPDATA%\Programs\claude-launcher`. Run it again to update. `update.cmd -NoPull` skips the pull;
+`-Destination <folder>` installs elsewhere.
+
 **With uv:**
 
 ```powershell
@@ -117,6 +128,7 @@ remote_control = true                            # add --remote-control "<name_p
 name_prefix = ''                                 # empty = computer name
 claude_args = []                                 # extra arguments for every launch
 window = ''                                      # Windows Terminal window; '' = the launcher's
+check_updates = true                             # look for a new version at start, once a day
 
 [folders.'apps\backend']                         # per folder, relative to the first root
 claude_args = ['--add-dir', 'frontend']
@@ -129,7 +141,8 @@ Favourites, hidden items and expanded folders are kept in `state.json` next to i
 Claude Code keeps the login, settings and sessions of an account in one folder, normally
 `~/.claude`, and `CLAUDE_CONFIG_DIR` selects another. In the settings (`s`), **Add account** asks for a
 name and a folder (by default `~/.claude-<name>`), and **Log in** opens a tab with `claude auth login`
-for the selected account. The panel shows who each account is logged in as: check it, because the
+for the selected account (**Log out** ends it). Names are free (`University lab`) and **Rename** changes them later; the
+folder and login stay the same. The panel shows who each account is logged in as: check it, because the
 login page uses whichever account the browser is signed in to.
 
 By hand: log in to the second account once, in a new PowerShell window:
@@ -182,6 +195,7 @@ Code layout (`src/claude_launcher`):
 | `app.py` | the Textual interface |
 | `settings.py`, `dialogs.py` | the settings panel and small dialogs |
 | `terminal.py` | opening Windows Terminal tabs, finding running sessions |
+| `update.py` | finding and installing new releases |
 | `config.py` | `config.toml` and `state.json` |
 | `install.py` | Windows Terminal profile, shortcut, relaunch in Windows Terminal |
 | `cli.py` | command line entry point |

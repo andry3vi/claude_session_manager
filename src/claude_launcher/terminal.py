@@ -56,36 +56,51 @@ def claude_command(args: list[str], config_dir: str | None = None) -> str:
     return env + "claude " + " ".join(ps_quote(a) for a in args)
 
 
-def auth_status(config_dir: str | None) -> tuple[bool, str]:
-    """Whether an account is logged in, and as whom. config_dir as in claude_command. Takes about a second."""
-    if config_dir and not os.path.isdir(config_dir):
-        return False, "not logged in"  # asking claude would create the folder
+def run_auth(args: list[str], config_dir: str | None) -> subprocess.CompletedProcess[str]:
+    """Run 'claude auth ...' out of sight. config_dir as in claude_command."""
     exe = shutil.which("claude")
     if not exe:
-        return False, "claude not found on the PATH"
+        raise FileNotFoundError("claude not found on the PATH")
     env = dict(os.environ)
     if config_dir is not None:
         env.pop("CLAUDE_CONFIG_DIR", None)
         if config_dir:
             env["CLAUDE_CONFIG_DIR"] = config_dir
+    return subprocess.run(
+        [exe, "auth", *args],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def auth_status(config_dir: str | None) -> tuple[bool, str]:
+    """Whether an account is logged in, and as whom. Takes about a second."""
+    if config_dir and not os.path.isdir(config_dir):
+        return False, "not logged in"  # asking claude would create the folder
     try:
-        out = subprocess.run(
-            [exe, "auth", "status", "--json"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        data = json.loads(out.stdout)  # the exit code is 1 when not logged in
+        data = json.loads(run_auth(["status", "--json"], config_dir).stdout)  # exit code 1: not logged in
         if not data["loggedIn"]:
             return False, "not logged in"
+    except FileNotFoundError as e:
+        return False, str(e)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return False, "status unknown"
     who = " · ".join(filter(None, (data.get("email"), data.get("orgName"))))
     return True, who or "logged in"
+
+
+def auth_logout(config_dir: str | None) -> str:
+    """Log an account out. Returns what went wrong, or ''."""
+    try:
+        out = run_auth(["logout"], config_dir)
+    except (OSError, subprocess.SubprocessError) as e:
+        return str(e)
+    return "" if out.returncode == 0 else (out.stderr or out.stdout).strip() or f"exit code {out.returncode}"
 
 
 def open_tab(workdir: str, title: str, args: list[str], window: str, config_dir: str | None = None) -> None:

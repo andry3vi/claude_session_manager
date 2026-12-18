@@ -4,6 +4,21 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [semantic versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-18
+
+### Added
+- Automatic updates of the exe: at start, at most once a day, it looks for a new release and offers to
+  install it. The download is verified, and the old version stays if anything fails. *Check for
+  updates* in the settings panel looks at once; `check_updates = false` turns the check off.
+- Rename an account in the settings panel, including the normal `~/.claude` one. Account names can now
+  have spaces and other characters, e.g. `University lab`.
+- Log out of an account from the settings panel.
+- `update.cmd`: double-click it in a clone of the repo to pull, build and install the latest version.
+
+### Fixed
+- `--install` creates the desktop shortcut also when Windows Terminal isn't found; it then starts the
+  launcher in a plain console window.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
@@ -61,6 +76,7 @@ First release.
 - Command line: `--list`, `--favourites`, `--move`, `--dry-run`, `--install`, `--uninstall`.
 - Windows Terminal profile and desktop shortcut (`--install`), and a one-file `.exe` build.
 
+[0.4.0]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.4.0
 [0.3.0]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.3.0
 [0.2.0]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.2.0
 [0.1.3]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.3

@@ -59,6 +59,9 @@ name_prefix = ''
 # Extra arguments for every claude launch, e.g. ['--model', 'opus'].
 claude_args = []
 
+# Look for a new version when the launcher starts (at most once a day).
+check_updates = true
+
 # Windows Terminal window for new tabs: '' = the window the launcher runs in.
 window = ''
 
@@ -102,6 +105,7 @@ class Config:
     name_prefix: str = ""
     claude_args: list[str] = field(default_factory=list)
     window: str = ""
+    check_updates: bool = True
     folders: dict[str, dict] = field(default_factory=dict)  # norm(abs path) -> settings
     accounts: dict[str, Account] = field(default_factory=dict)  # empty = one account, ~/.claude
     default_account: str = ""
@@ -142,8 +146,9 @@ def load_accounts(data: dict) -> tuple[dict[str, Account], str]:
     accounts: dict[str, Account] = {}
     used: dict[str, str] = {}  # folder -> account
     for name, val in (data.get("accounts") or {}).items():
-        if not re.fullmatch(r"[\w-]+", name):
-            raise ValueError(f"config.toml: account name '{name}' may only have letters, digits, '-' and '_'.")
+        # Also the name of its trash folder, so it must be a valid folder name
+        if not name or name != name.strip() or name.endswith(".") or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
+            raise ValueError(f"config.toml: account name '{name}' is empty, ends with '.' or has one of <>:\"/\\|?*")
         d = os.path.expanduser(val.get("config_dir", ""))
         if d and not os.path.isabs(d):
             raise ValueError(f"config.toml: config_dir of account '{name}' must be absolute or start with '~'.")
@@ -182,6 +187,7 @@ def parse_config(text: str) -> Config:
         name_prefix=data.get("name_prefix") or socket.gethostname().lower(),
         claude_args=list(data.get("claude_args", [])),
         window=data.get("window", ""),
+        check_updates=bool(data.get("check_updates", True)),
         folders=folders,
         accounts=accounts,
         default_account=default_account,
@@ -249,6 +255,32 @@ def add_account(doc: TOMLDocument, name: str, config_dir: str) -> None:
     doc["accounts"][name] = table
 
 
+def rename_account(doc: TOMLDocument, old: str, new: str) -> None:
+    """Change what an account is called here. Its folder and login stay the same."""
+    if not doc.get("accounts"):  # ~/.claude, not listed yet
+        doc["accounts"] = tomlkit.table(is_super_table=True)
+        doc["accounts"][new] = tomlkit.table()
+        return
+    names = list(doc["accounts"])
+    if old not in names:
+        raise ValueError(f"Not in config.toml: {old}")
+    if new.lower() in (n.lower() for n in names if n != old):
+        raise ValueError(f"There is already an account '{new}'.")
+    default = doc.get("default_account") or names[0]
+    # Put it and the ones after it back in the same order
+    tables = [(new if n == old else n, doc["accounts"][n]) for n in names[names.index(old) :]]
+    for n in names[names.index(old) :]:
+        del doc["accounts"][n]
+    if "accounts" not in doc:
+        doc["accounts"] = tomlkit.table(is_super_table=True)
+    for n, table in tables:
+        doc["accounts"][n] = table
+    for settings in doc.get("folders", {}).values():
+        if settings.get("account") == old:
+            settings["account"] = _string(new)
+    doc["default_account"] = _string(new if default == old else default)
+
+
 def remove_account(doc: TOMLDocument, name: str) -> None:
     """Take an account off the list (its folder and login stay). Folders set to it go back to the default."""
     accounts = doc.get("accounts", {})
@@ -270,7 +302,7 @@ def set_default_account(doc: TOMLDocument, name: str) -> None:
 
 
 class State:
-    """Favourites, hidden items and expanded tree nodes."""
+    """Favourites, hidden items, expanded tree nodes and the last update check."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -282,6 +314,8 @@ class State:
         self.hidden_folders: set[str] = set(d.get("hidden_folders", []))
         self.hidden_sessions: set[str] = set(d.get("hidden_sessions", []))
         self.expanded: set[str] = set(d.get("expanded", ["g:fav"]))
+        self.update_checked: float = d.get("update_checked", 0)
+        self.skipped_version: str = d.get("skipped_version", "")
 
     def save(self) -> None:
         d = {
@@ -290,6 +324,8 @@ class State:
             "hidden_folders": sorted(self.hidden_folders),
             "hidden_sessions": sorted(self.hidden_sessions),
             "expanded": sorted(self.expanded),
+            "update_checked": self.update_checked,
+            "skipped_version": self.skipped_version,
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")

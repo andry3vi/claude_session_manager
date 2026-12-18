@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_launcher import terminal
+from claude_launcher import terminal, update
 from claude_launcher.config import Config, State
 from claude_launcher.model import Model
 from claude_launcher.sessions import SessionIndex, project_dir_for
@@ -108,6 +108,13 @@ def ws(short_tmp: Path) -> Workspace:
 
 @pytest.fixture(autouse=True)
 def no_real_processes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never look at the claude processes running on the test machine."""
+    """Never look at the claude processes running on the test machine, nor contact GitHub."""
     monkeypatch.setattr(terminal, "running_sessions", lambda: {})
     monkeypatch.setattr(terminal, "auth_status", lambda config_dir: (False, "not logged in"))
+    monkeypatch.setattr(terminal, "auth_logout", lambda config_dir: "not in tests")
+
+    def no_network(url: str, timeout: float = 0) -> bytes:
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(update, "fetch", no_network)
+    monkeypatch.setattr(update, "final_url", no_network)

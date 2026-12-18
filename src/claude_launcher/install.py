@@ -44,6 +44,18 @@ def shortcut_arguments(start_dir: str) -> str:
     return subprocess.list2cmdline(new_window_args(start_dir))
 
 
+def shortcut_target(start_dir: str) -> tuple[str, str]:
+    """Program and arguments of the desktop shortcut. Without Windows Terminal it starts the launcher
+    itself, which opens in a plain console (the .exe moves to Windows Terminal once that is installed)."""
+    wt = shutil.which("wt")
+    if wt:
+        # Not through the profile: Windows Terminal only reads new profiles when it starts, so '-p'
+        # would open the default shell until then.
+        return wt, shortcut_arguments(start_dir)
+    program, *args = launcher_command()
+    return program, subprocess.list2cmdline(args)
+
+
 def install(start_dir: str) -> None:
     """Add a Windows Terminal profile (as a settings fragment) and a desktop shortcut that opens it."""
     profile = {
@@ -61,18 +73,15 @@ def install(start_dir: str) -> None:
     print(f"Windows Terminal profile written: {frag}")
     print(f"  (close every Windows Terminal window once to see '{PROFILE_NAME}' in the new-tab menu)")
 
-    wt = shutil.which("wt")
-    if not wt:
-        print("wt.exe not found: no desktop shortcut created.")
-        return
-    # The shortcut starts the launcher directly instead of through the profile: Windows Terminal
-    # only reads new profiles when it starts, so '-p' would open the default shell until then.
-    args = shortcut_arguments(start_dir)
+    if not shutil.which("wt"):
+        print("Windows Terminal (wt.exe) not found: sessions will open in separate console windows, not tabs.")
+        print("  To get tabs: winget install --id Microsoft.WindowsTerminal -e")
+    target, args = shortcut_target(start_dir)
     ps = (
         "$d = [Environment]::GetFolderPath('Desktop'); "
         "$p = Join-Path $d 'Claude launcher.lnk'; "
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p); "
-        f"$s.TargetPath = {ps_quote(wt)}; $s.Arguments = {ps_quote(args)}; "
+        f"$s.TargetPath = {ps_quote(target)}; $s.Arguments = {ps_quote(args)}; "
         f"$s.WorkingDirectory = {ps_quote(start_dir)}; $s.Description = 'Claude Code session launcher'; "
         f"$s.IconLocation = {ps_quote(launcher_command()[0])}; "
         "$s.Save(); $p"

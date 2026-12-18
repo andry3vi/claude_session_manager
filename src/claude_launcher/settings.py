@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -17,7 +18,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, OptionList
 from tomlkit import TOMLDocument
 
-from claude_launcher import terminal
+from claude_launcher import __version__, terminal
 from claude_launcher.config import (
     IMPLICIT_ACCOUNT,
     Account,
@@ -27,6 +28,7 @@ from claude_launcher.config import (
     edit_config,
     remove_account,
     remove_root,
+    rename_account,
     set_default_account,
 )
 from claude_launcher.dialogs import ConfirmScreen, InputScreen
@@ -42,7 +44,7 @@ class AccountScreen(ModalScreen[tuple[str, str] | None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label(Text("Add an account", "bold"))
-            yield Input(placeholder="Name, e.g. work (letters, digits, - and _)", id="name")
+            yield Input(placeholder="Any name, e.g. University lab", id="name")
             yield Input(placeholder="Its Claude Code folder (empty: ~/.claude-<name>)", id="config-dir")
             yield Label("Enter: add   Tab: next field   Esc: cancel", classes="hint")
 
@@ -53,7 +55,7 @@ class AccountScreen(ModalScreen[tuple[str, str] | None]):
             self.query_one("#name", Input).focus()
             return
         folder = self.query_one("#config-dir", Input).value.strip().strip('"')
-        self.dismiss((name, folder or f"~/.claude-{name}"))
+        self.dismiss((name, folder or "~/.claude-" + re.sub(r"[^\w-]+", "-", name).strip("-")))
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -67,7 +69,8 @@ class SettingsScreen(ModalScreen[None]):
                 border: thick $primary; background: $surface; padding: 1 2; }
     #settings OptionList { height: auto; min-height: 3; max-height: 10; }
     #settings Horizontal { height: auto; margin-bottom: 1; }
-    #settings Button { margin-right: 1; }
+    #version { margin: 1; color: $text-muted; }
+    #settings Button { margin-right: 1; min-width: 10; }
     """
     BINDINGS = [Binding("escape", "close", "Close")]
 
@@ -89,9 +92,14 @@ class SettingsScreen(ModalScreen[None]):
             yield OptionList(id="accounts")
             with Horizontal():
                 yield Button("Log in", id="login", variant="primary")
+                yield Button("Log out", id="logout")
                 yield Button("Add account", id="add-account")
+                yield Button("Rename", id="rename-account")
                 yield Button("Make default", id="default-account")
                 yield Button("Remove", id="remove-account")
+            with Horizontal():
+                yield Button("Check for updates", action="app.check_updates")
+                yield Label(f"Version {__version__}", id="version")
             yield Label("Tab: next   ↑ ↓: choose   Enter: press the button   Esc: close", classes="hint")
 
     def on_mount(self) -> None:
@@ -122,7 +130,7 @@ class SettingsScreen(ModalScreen[None]):
 
     def account_text(self, a: Account, default: bool) -> Text:
         t = Text(no_wrap=True, overflow="ellipsis")
-        t.append(f"{a.name:<14}", "bold")
+        t.append(a.name.ljust(max(len(x.name) for x in self.accounts) + 2), "bold")
         logged_in, who = self.status.get(a.name, (False, "checking…"))
         t.append(who, "green" if logged_in else "yellow")
         if default:
@@ -211,6 +219,23 @@ class SettingsScreen(ModalScreen[None]):
 
         self.app.push_screen(AccountScreen(), add)
 
+    @on(Button.Pressed, "#rename-account")
+    def rename_account_pressed(self) -> None:
+        old = self.selected_account().name
+
+        def rename(new: str | None) -> None:
+            if not new or new == old or not self.change(lambda doc: rename_account(doc, old, new)):
+                return
+            if old in self.logins:
+                self.logins[new] = self.logins.pop(old)
+            if old in self.status:
+                self.status[new] = self.status.pop(old)
+                self.show()
+            self.check(new)
+
+        message = Text.assemble(("Rename the account\n", "bold"), ("Its folder and login stay the same.", "dim"))
+        self.app.push_screen(InputScreen(message, "New name", old), rename)
+
     @on(Button.Pressed, "#remove-account")
     def remove_account_pressed(self) -> None:
         a = self.selected_account()
@@ -229,6 +254,40 @@ class SettingsScreen(ModalScreen[None]):
     def default_account_pressed(self) -> None:
         name = self.selected_account().name
         self.change(lambda doc: set_default_account(doc, name))
+
+    @on(Button.Pressed, "#logout")
+    def logout_pressed(self) -> None:
+        a = self.selected_account()
+        logged_in, who = self.status.get(a.name, (True, ""))  # not known yet: let claude decide
+        if not logged_in and who == "not logged in":
+            self.app.notify(f"{a.name} is not logged in.", markup=False)
+            return
+        config_dir = self.cfg.config_dir(a.name)
+
+        def logout(yes: bool | None) -> None:
+            if not yes:
+                return
+            if self.dry_run:
+                command = terminal.claude_command(["auth", "logout"], config_dir)
+                self.app.notify(f"[dry run] {command}", markup=False)
+                return
+            self.logins.pop(a.name, None)
+            self.logout_worker(a.name, config_dir)
+
+        message = (
+            f"Log out of '{a.name}'{f' ({who})' if who else ''}?\n"
+            "Its sessions are kept, but need a new login to continue, also those open now."
+        )
+        self.app.push_screen(ConfirmScreen(message), logout)
+
+    @work(thread=True, group="auth")
+    def logout_worker(self, name: str, config_dir: str | None) -> None:
+        error = terminal.auth_logout(config_dir)
+        status = terminal.auth_status(config_dir)
+        message = f"Couldn't log out of {name}: {error}" if error else f"Logged out of {name}."
+        severity = "error" if error else "information"
+        self.app.call_from_thread(self.app.notify, message, severity=severity, markup=False)
+        self.app.call_from_thread(self.checked, name, status)
 
     @on(Button.Pressed, "#login")
     def login_pressed(self) -> None:

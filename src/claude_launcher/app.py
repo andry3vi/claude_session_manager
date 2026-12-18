@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import time
 import uuid
 from dataclasses import dataclass
@@ -18,9 +19,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Input, Label, Static, Tree
 from textual.widgets.tree import TreeNode
 
-from claude_launcher import terminal
+from claude_launcher import __version__, terminal, update
 from claude_launcher.config import Config, data_dir
-from claude_launcher.dialogs import ConfirmScreen, InputScreen
+from claude_launcher.dialogs import ConfirmScreen, InputScreen, UpdateScreen
 from claude_launcher.model import Folder, Model, age, clip
 from claude_launcher.sessions import Session, SessionIndex, delete_session, move_session, norm, rename_session
 from claude_launcher.settings import SettingsScreen
@@ -83,7 +84,7 @@ class NewSessionScreen(InputScreen):
         self.query_one("#account", Label).update(self.account_text())
 
 
-class Launcher(App):
+class Launcher(App[str]):
     TITLE = "Claude launcher"
     CSS = """
     #search { margin: 0 1; }
@@ -134,6 +135,7 @@ class Launcher(App):
         self._listed: set[str] = set()
         self._last_click: tuple[object, float] | None = None
         self._populating = False
+        self._updating = False
 
     # Layout ------------------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -163,6 +165,14 @@ class Launcher(App):
                 severity="warning",
                 markup=False,
             )
+
+        if (
+            update.can_install()
+            and self.model.cfg.check_updates
+            and not self.dry_run
+            and abs(time.time() - self.model.state.update_checked) > update.CHECK_EVERY
+        ):
+            self.check_updates()
 
     def update_subtitle(self) -> None:
         n = sum(1 for s in self.model.index.sessions.values() if s.has_prompt)
@@ -757,6 +767,73 @@ class Launcher(App):
             self.populate()
 
         self.call_from_thread(apply)
+
+    # Updates -----------------------------------------------------------------
+    def action_check_updates(self) -> None:
+        self.check_updates(asked=True)
+
+    @work(thread=True, exclusive=True, group="update")
+    def check_updates(self, asked: bool = False) -> None:
+        try:
+            release = update.latest_release()
+        except (OSError, ValueError) as e:
+            if asked:
+                message = f"Couldn't check for updates: {e}"
+                self.call_from_thread(self.notify, message, severity="error", markup=False)
+            return
+        self.call_from_thread(self.offer_update, release, asked)
+
+    def offer_update(self, release: update.Release, asked: bool) -> None:
+        state = self.model.state
+        state.update_checked = time.time()
+        state.save()
+        if not update.is_newer(release.version):
+            if asked:
+                self.notify(f"This is the latest version ({__version__}).", markup=False)
+            return
+        if not asked and release.version == state.skipped_version:
+            return
+        if not asked and len(self.screen_stack) > 1:  # don't interrupt another dialog
+            self.notify(f"Version {release.version} is available: press s, then Check for updates.", markup=False)
+            return
+
+        def answer(value: str | None) -> None:
+            if value == "update":
+                self.install_update(release)
+            elif value == "skip":
+                state.skipped_version = release.version
+                state.save()
+
+        self.push_screen(UpdateScreen(release, update.can_install(), asked), answer)
+
+    def install_update(self, release: update.Release) -> None:
+        if self.dry_run:
+            self.notify(f"[dry run] would install {release.version}", markup=False)
+        elif not self._updating:
+            self._updating = True
+            self.notify(f"Downloading version {release.version}…", markup=False, timeout=10)
+            self.install_worker(release)
+
+    @work(thread=True, group="install")
+    def install_worker(self, release: update.Release) -> None:
+        try:
+            update.install_release(release)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            message = f"Not updated: {e}\nYou can download it from {release.page}"
+            self.call_from_thread(self.notify, message, severity="error", markup=False, timeout=30)
+            self._updating = False  # can be tried again
+            return
+        self.call_from_thread(self.offer_restart, release)
+
+    def offer_restart(self, release: update.Release) -> None:
+        def answer(yes: bool | None) -> None:
+            if yes:
+                self.exit("restart")
+
+        message = (
+            f"Version {release.version} is installed. Restart the launcher now?\nSessions open in tabs keep running."
+        )
+        self.push_screen(ConfirmScreen(message), answer)
 
     def action_rescan(self) -> None:
         self.notify("Rescanning…")

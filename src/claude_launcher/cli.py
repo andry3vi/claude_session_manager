@@ -10,7 +10,7 @@ import os
 import sys
 import time
 
-from claude_launcher import __version__, terminal
+from claude_launcher import __version__, terminal, update
 from claude_launcher.config import State, data_dir, ensure_config, load_config
 from claude_launcher.model import Model, clip, format_view
 from claude_launcher.sessions import SessionIndex, move_session
@@ -157,10 +157,12 @@ def run(argv: list[str] | None = None) -> None:
 
         if relaunch_in_windows_terminal():
             return
+        update.remove_leftovers()
 
     from claude_launcher.app import Launcher
 
-    Launcher(model, args.dry_run, note).run()
+    if Launcher(model, args.dry_run, note).run() == "restart":
+        sys.exit(update.restart())
 
 
 if __name__ == "__main__":
