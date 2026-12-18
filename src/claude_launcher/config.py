@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Settings (config.toml, edited by hand) and state (state.json, changed from the app).
+"""Settings (config.toml, edited by hand or in the settings panel) and state (state.json, changed from the app).
 
 Both live in the data folder: %APPDATA%\\claude-launcher on Windows,
 ~/.config/claude-launcher elsewhere, or $CLAUDE_LAUNCHER_HOME if set.
@@ -13,8 +13,13 @@ import os
 import re
 import socket
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import tomlkit
+from tomlkit import TOMLDocument
+from tomlkit.items import String
 
 from claude_launcher.sessions import DEFAULT_CONFIG_DIR, norm, under
 
@@ -36,7 +41,8 @@ def toml_list(items: list[str]) -> str:
 
 
 CONFIG_TEMPLATE = """\
-# Claude launcher settings (edit by hand; favourites and hidden items live in state.json).
+# Claude launcher settings. Press s in the launcher to change the folders and accounts;
+# the rest is edited here. Favourites and hidden items live in state.json.
 
 # Folders shown as trees. Git repos inside them are found automatically.
 roots = {roots}
@@ -69,6 +75,9 @@ window = ''
 #   claude_args = ['--add-dir', 'other_repo']
 #   account = 'work'                 # for new sessions here and in its subfolders
 """
+
+
+IMPLICIT_ACCOUNT = "personal"  # what the settings panel calls ~/.claude when no accounts are configured
 
 
 @dataclass(frozen=True)
@@ -154,7 +163,11 @@ def load_accounts(data: dict) -> tuple[dict[str, Account], str]:
 
 
 def load_config(path: Path) -> Config:
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    return parse_config(path.read_text(encoding="utf-8"))
+
+
+def parse_config(text: str) -> Config:
+    data = tomllib.loads(text)
     roots = [os.path.normpath(os.path.expanduser(r)) for r in data.get("roots", [])] or [os.getcwd()]
     folders = {}
     for key, val in (data.get("folders") or {}).items():
@@ -173,6 +186,87 @@ def load_config(path: Path) -> Config:
         accounts=accounts,
         default_account=default_account,
     )
+
+
+# Changes from the settings panel ------------------------------------------
+def edit_config(path: Path, change: Callable[[TOMLDocument], None]) -> Config:
+    """Apply a change to config.toml, keeping its comments and layout. Nothing is written if the
+    result isn't valid (ValueError). The previous version is kept as config.toml.bak."""
+    old = path.read_text(encoding="utf-8")
+    doc = tomlkit.parse(old)
+    change(doc)
+    text = tomlkit.dumps(doc)
+    cfg = parse_config(text)
+    path.with_name(path.name + ".bak").write_text(old, encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    return cfg
+
+
+def _string(s: str) -> String:
+    return tomlkit.string(s, literal="'" not in s)  # literal: no doubled backslashes
+
+
+def _root_path(root: str) -> str:
+    return os.path.normpath(os.path.expanduser(root))
+
+
+def add_root(doc: TOMLDocument, path: str) -> None:
+    if any(norm(_root_path(r)) == norm(path) for r in doc.get("roots", [])):
+        raise ValueError(f"Already in the list: {path}")
+    if "roots" not in doc:
+        doc["roots"] = tomlkit.array()
+    doc["roots"].append(_string(path))
+
+
+def remove_root(doc: TOMLDocument, path: str) -> None:
+    roots = doc.get("roots", [])
+    if len(roots) < 2:
+        raise ValueError("At least one folder is needed: add another one first.")
+    i = next((i for i, r in enumerate(roots) if norm(_root_path(r)) == norm(path)), None)
+    if i is None:
+        raise ValueError(f"Not in config.toml: {path}")
+    if i == 0:  # [folders] keys are relative to the first root: keep them pointing at the same folders
+        folders = doc.get("folders", {})
+        for key in [k for k in folders if not os.path.isabs(k)]:
+            settings = folders[key]
+            del folders[key]
+            folders[os.path.normpath(os.path.join(_root_path(roots[0]), key))] = settings
+    del roots[i]
+
+
+def add_account(doc: TOMLDocument, name: str, config_dir: str) -> None:
+    if not doc.get("accounts"):
+        # Until now there was only ~/.claude: list it too, or its sessions would disappear
+        doc["accounts"] = tomlkit.table(is_super_table=True)
+        doc["accounts"][IMPLICIT_ACCOUNT] = tomlkit.table()
+        doc["default_account"] = _string(IMPLICIT_ACCOUNT)
+    if name.lower() in (a.lower() for a in doc["accounts"]):
+        raise ValueError(f"There is already an account '{name}'.")
+    table = tomlkit.table()
+    table["config_dir"] = _string(config_dir)
+    doc["accounts"][name] = table
+
+
+def remove_account(doc: TOMLDocument, name: str) -> None:
+    """Take an account off the list (its folder and login stay). Folders set to it go back to the default."""
+    accounts = doc.get("accounts", {})
+    if len(accounts) < 2:
+        raise ValueError("At least one account is needed.")
+    if name not in accounts:
+        raise ValueError(f"Not in config.toml: {name}")
+    del accounts[name]
+    for settings in doc.get("folders", {}).values():
+        if settings.get("account") == name:
+            del settings["account"]
+    if doc.get("default_account") == name:
+        doc["default_account"] = _string(next(iter(doc["accounts"])))
+
+
+def set_default_account(doc: TOMLDocument, name: str) -> None:
+    if doc.get("accounts"):
+        doc["default_account"] = _string(name)
 
 
 class State:

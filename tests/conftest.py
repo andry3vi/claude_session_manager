@@ -110,3 +110,4 @@ def ws(short_tmp: Path) -> Workspace:
 def no_real_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never look at the claude processes running on the test machine."""
     monkeypatch.setattr(terminal, "running_sessions", lambda: {})
+    monkeypatch.setattr(terminal, "auth_status", lambda config_dir: (False, "not logged in"))

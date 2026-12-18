@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import shutil
@@ -53,6 +54,38 @@ def claude_command(args: list[str], config_dir: str | None = None) -> str:
     if config_dir is not None:
         env = f"$env:CLAUDE_CONFIG_DIR = {ps_quote(config_dir) if config_dir else '$null'}; "
     return env + "claude " + " ".join(ps_quote(a) for a in args)
+
+
+def auth_status(config_dir: str | None) -> tuple[bool, str]:
+    """Whether an account is logged in, and as whom. config_dir as in claude_command. Takes about a second."""
+    if config_dir and not os.path.isdir(config_dir):
+        return False, "not logged in"  # asking claude would create the folder
+    exe = shutil.which("claude")
+    if not exe:
+        return False, "claude not found on the PATH"
+    env = dict(os.environ)
+    if config_dir is not None:
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        if config_dir:
+            env["CLAUDE_CONFIG_DIR"] = config_dir
+    try:
+        out = subprocess.run(
+            [exe, "auth", "status", "--json"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        data = json.loads(out.stdout)  # the exit code is 1 when not logged in
+        if not data["loggedIn"]:
+            return False, "not logged in"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return False, "status unknown"
+    who = " · ".join(filter(None, (data.get("email"), data.get("orgName"))))
+    return True, who or "logged in"
 
 
 def open_tab(workdir: str, title: str, args: list[str], window: str, config_dir: str | None = None) -> None:

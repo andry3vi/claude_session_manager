@@ -58,8 +58,9 @@ Requirements: Windows 10/11, [Windows Terminal](https://aka.ms/terminal) and Cla
 .\claude-launcher.exe --install
 ```
 
-This adds a **Claude launcher** profile to Windows Terminal and a desktop shortcut.
-Double-clicking the exe also works: it reopens itself in Windows Terminal.
+This adds a **Claude launcher** profile to Windows Terminal and a desktop shortcut. It is optional:
+double-clicking the exe also works (it reopens itself in Windows Terminal), and so does a shortcut
+you make yourself (right-click the exe, *Send to > Desktop*).
 
 **With uv:**
 
@@ -84,6 +85,7 @@ claude-launcher --install
 | / | search (Esc clears) |
 | o | open every favourite (a favourite folder opens its latest session) |
 | r | rescan folders and sessions |
+| s | settings: folders shown, accounts and their login |
 | q | quit |
 
 Marks: `●` open in a tab · `◌` just started · `★` favourite · `rc` Remote Control used ·
@@ -100,6 +102,9 @@ claude-launcher --install           Windows Terminal profile + desktop shortcut 
 ```
 
 ## Settings
+
+Press `s` to choose the folders shown as trees and the Claude accounts. Changes are saved and applied
+at once. Everything else is edited by hand.
 
 Settings are in `%APPDATA%\claude-launcher\config.toml`, created on first start with the
 current folder as the root. Set `CLAUDE_LAUNCHER_HOME` to use another folder.
@@ -122,8 +127,12 @@ Favourites, hidden items and expanded folders are kept in `state.json` next to i
 ### Several accounts
 
 Claude Code keeps the login, settings and sessions of an account in one folder, normally
-`~/.claude`, and `CLAUDE_CONFIG_DIR` selects another. Log in to the second account once, in a
-new PowerShell window:
+`~/.claude`, and `CLAUDE_CONFIG_DIR` selects another. In the settings (`s`), **Add account** asks for a
+name and a folder (by default `~/.claude-<name>`), and **Log in** opens a tab with `claude auth login`
+for the selected account. The panel shows who each account is logged in as: check it, because the
+login page uses whichever account the browser is signed in to.
+
+By hand: log in to the second account once, in a new PowerShell window:
 
 ```powershell
 $env:CLAUDE_CONFIG_DIR = "$HOME\.claude-work"
@@ -146,7 +155,7 @@ remote_control = false              # optional; e.g. if the organization hasn't 
 account = 'work'
 ```
 
-Restart the launcher after changing it. A session always resumes with the account it was started
+Restart the launcher after editing the file by hand. A session always resumes with the account it was started
 in; for a new one, Tab in the dialog switches account. Only the accounts listed are shown, so keep
 one without `config_dir` to see the sessions in `~/.claude`. Rename, move and delete stay within the
 account (sessions deleted from an account with a `config_dir` go to `trash\<account>\`).
@@ -171,6 +180,7 @@ Code layout (`src/claude_launcher`):
 | `sessions.py` | reads and caches `~/.claude/projects`; moving sessions |
 | `model.py` | folders and sessions as a tree, search, favourites, commands |
 | `app.py` | the Textual interface |
+| `settings.py`, `dialogs.py` | the settings panel and small dialogs |
 | `terminal.py` | opening Windows Terminal tabs, finding running sessions |
 | `config.py` | `config.toml` and `state.json` |
 | `install.py` | Windows Terminal profile, shortcut, relaunch in Windows Terminal |

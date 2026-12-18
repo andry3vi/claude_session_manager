@@ -97,7 +97,11 @@ def run(argv: list[str] | None = None) -> None:
         return
 
     model, created = build_model()
-    note = f"Created {data_dir() / 'config.toml'}: edit it to choose the folders shown." if created else None
+    note = (
+        f"Created {data_dir() / 'config.toml'}: press s in the launcher to choose the folders shown."
+        if created
+        else None
+    )
 
     if args.install:
         from claude_launcher.install import install

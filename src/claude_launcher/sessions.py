@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -253,6 +254,8 @@ def under(path_n: str, root_n: str) -> bool:
 
 
 class SessionIndex:
+    _save_lock = threading.Lock()  # indexes refreshed in different threads share the cache file
+
     def __init__(self, cache_file: Path, projects_dirs: dict[str, Path] | None = None):
         self.cache_file = cache_file
         self.projects_dirs = projects_dirs or {"": PROJECTS_DIR}  # account -> folder
@@ -314,10 +317,11 @@ class SessionIndex:
         return changed
 
     def save(self) -> None:
-        self.cache_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.cache_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"version": CACHE_VERSION, "files": self._cache}), encoding="utf-8")
-        os.replace(tmp, self.cache_file)
+        with self._save_lock:
+            self.cache_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"version": CACHE_VERSION, "files": self._cache}), encoding="utf-8")
+            os.replace(tmp, self.cache_file)
 
     def by_folder(self) -> dict[str, list[Session]]:
         out: dict[str, list[Session]] = {}

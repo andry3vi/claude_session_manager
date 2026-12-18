@@ -15,14 +15,15 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Input, Label, Static, Tree
 from textual.widgets.tree import TreeNode
 
 from claude_launcher import terminal
-from claude_launcher.config import data_dir
+from claude_launcher.config import Config, data_dir
+from claude_launcher.dialogs import ConfirmScreen, InputScreen
 from claude_launcher.model import Folder, Model, age, clip
-from claude_launcher.sessions import Session, delete_session, move_session, norm, rename_session
+from claude_launcher.sessions import Session, SessionIndex, delete_session, move_session, norm, rename_session
+from claude_launcher.settings import SettingsScreen
 
 
 @dataclass
@@ -55,29 +56,6 @@ class SessionTree(Tree[NodeData]):
             self.action_cursor_parent()
 
 
-class InputScreen(ModalScreen[str | None]):
-    """Asks for one line of text; Esc cancels."""
-
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
-
-    def __init__(self, message: Text | str, placeholder: str = "", value: str = "", hint: str = "") -> None:
-        super().__init__()
-        self.message, self.placeholder, self.value, self.hint = message, placeholder, value, hint
-
-    def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
-            yield Label(self.message)
-            yield Input(value=self.value, placeholder=self.placeholder)
-            yield Label(self.hint or "Enter: ok   Esc: cancel", classes="hint")
-
-    @on(Input.Submitted)
-    def submitted(self, event: Input.Submitted) -> None:
-        self.dismiss(event.value.strip())
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
-
-
 class NewSessionScreen(InputScreen):
     """Asks for a name; Tab switches between accounts (read .account afterwards)."""
 
@@ -105,27 +83,6 @@ class NewSessionScreen(InputScreen):
         self.query_one("#account", Label).update(self.account_text())
 
 
-class ConfirmScreen(ModalScreen[bool]):
-    BINDINGS = [
-        Binding("y", "answer(True)", "Yes"),
-        Binding("enter", "answer(True)", "Yes"),
-        Binding("n", "answer(False)", "No"),
-        Binding("escape", "answer(False)", "No"),
-    ]
-
-    def __init__(self, message: str) -> None:
-        super().__init__()
-        self.message = message
-
-    def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
-            yield Label(self.message)
-            yield Label("Enter/y: yes   Esc/n: no", classes="hint")
-
-    def action_answer(self, value: bool) -> None:
-        self.dismiss(value)
-
-
 class Launcher(App):
     TITLE = "Claude launcher"
     CSS = """
@@ -140,6 +97,7 @@ class Launcher(App):
     """
     BINDINGS = [
         Binding("n", "new_session", "New session"),
+        Binding("s", "settings", "Settings"),
         Binding("f", "favourite", "Favourite"),
         Binding("h", "hide", "Hide"),
         Binding("m", "move", "Move"),
@@ -155,10 +113,17 @@ class Launcher(App):
     ]
 
     def __init__(
-        self, model: Model, dry_run: bool = False, startup_msg: str | None = None, trash_dir: Path | None = None
+        self,
+        model: Model,
+        dry_run: bool = False,
+        startup_msg: str | None = None,
+        trash_dir: Path | None = None,
+        config_file: Path | None = None,
     ) -> None:
         super().__init__()
         self.model = model
+        self.config_file = config_file or data_dir() / "config.toml"
+        self._new_cfg: Config | None = None  # saved in the settings panel, being applied
         self.trash_dir = trash_dir or data_dir() / "trash"
         self.dry_run = dry_run
         self.startup_msg = startup_msg
@@ -464,16 +429,21 @@ class Launcher(App):
         else:
             node.toggle()
 
-    def launch(self, workdir: str, title: str, args: list[str], account: str) -> None:
+    def launch(self, workdir: str, title: str, args: list[str], account: str) -> bool:
+        """Open a tab. Returns True if it was really opened."""
+        if self.model.cfg.accounts and account not in self.model.cfg.accounts:
+            self.notify("The accounts have changed: try again.", severity="warning")
+            return False
         config_dir = self.model.cfg.config_dir(account)
         if self.dry_run:
             self.notify(
                 f"[dry run] cd {workdir}\n{terminal.claude_command(args, config_dir)}", markup=False, timeout=15
             )
-            return
+            return False
         terminal.open_tab(workdir, title, args, self.model.cfg.window, config_dir)
         self.notify(f"Opened {title}", markup=False)
         self.set_timer(3, self.refresh_running)
+        return True
 
     def is_open(self, s: Session) -> bool:
         return bool(s.extra.get("pending")) or s.id in self.running
@@ -511,8 +481,7 @@ class Launcher(App):
             chosen = screen.account if isinstance(screen, NewSessionScreen) else account
             sid = str(uuid.uuid4())
             args = self.model.new_args(folder.path, name, sid, chosen)
-            self.launch(folder.path, clip(name or folder.name, 30), args, chosen)
-            if not self.dry_run:
+            if self.launch(folder.path, clip(name or folder.name, 30), args, chosen):
                 self.model.pending[sid] = Session(
                     id=sid,
                     file="",
@@ -764,6 +733,30 @@ class Launcher(App):
             self.call_from_thread(self.open_session, s)
             if not self.dry_run:
                 time.sleep(0.8)  # don't race Windows Terminal
+
+    def action_settings(self) -> None:
+        cfg = self._new_cfg or self.model.cfg  # the latest, even if it is still being applied
+        self.push_screen(SettingsScreen(cfg, self.config_file, self.apply_config, self.dry_run))
+
+    def apply_config(self, cfg: Config) -> None:
+        self._new_cfg = cfg
+        self.reload_worker(cfg)
+
+    @work(thread=True, group="reload")
+    def reload_worker(self, cfg: Config) -> None:
+        # A new model, swapped in when it is complete: the old one stays usable while folders are scanned
+        index = SessionIndex(self.model.index.cache_file, cfg.projects_dirs())
+        index.refresh()
+        model = Model(cfg, self.model.state, index)
+
+        def apply() -> None:
+            if self._new_cfg is not cfg:  # changed again in the meantime
+                return
+            model.pending = self.model.pending
+            self.model = model
+            self.populate()
+
+        self.call_from_thread(apply)
 
     def action_rescan(self) -> None:
         self.notify("Rescanning…")

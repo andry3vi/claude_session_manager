@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [semantic versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-18
+
+### Added
+- Settings panel (`s`): add and remove the folders shown as trees and the Claude accounts, choose the
+  default account, see who each account is logged in as, and open the login for one. Changes apply at
+  once. Comments in `config.toml` are kept, except those in the section of a removed account; the
+  previous version is saved as `config.toml.bak`.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
@@ -53,6 +61,7 @@ First release.
 - Command line: `--list`, `--favourites`, `--move`, `--dry-run`, `--install`, `--uninstall`.
 - Windows Terminal profile and desktop shortcut (`--install`), and a one-file `.exe` build.
 
+[0.3.0]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.3.0
 [0.2.0]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.2.0
 [0.1.3]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.3
 [0.1.2]: https://github.com/andry3vi/claude_session_manager/releases/tag/v0.1.2
